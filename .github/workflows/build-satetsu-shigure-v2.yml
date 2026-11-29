@@ -1,0 +1,502 @@
+# Build Satetsu Shigure v2 - GKI 5.10 for Infinix Hot 50 4G (X6882 / MT6789)
+#
+# v2 = the validated v1 ABI/build recipe plus:
+#   - KernelSU-Next (dev-susfs) + SuSFS v2.4.0
+#   - NTSYNC (in-tree misc driver, /dev/ntsync mode 0666)
+#   - 16 ms PELT halflife (runtime "pelt=" still selects 8/32 ms)
+#   - /proc/cmdline bootloader-state filter (green / locked / enforcing)
+#   - USB gadget + host stack, F2FS/EROFS/SquashFS, zram writeback
+#
+# The source is the pristine AOSP ACK android12-5.10-lts 5.10.274 tarball at
+# ACK_COMMIT. This repository is only the control plane: workflow, fragment,
+# patches/, abi/ and the tune script. The old Zenithed kernel tree checked in
+# here is NOT built.
+#
+# The build tree is /home/runner/kernel, outside the checked-out repository,
+# and the tarball has no .git, so UTS_RELEASE is exactly
+# KERNELVERSION + CONFIG_LOCALVERSION: no -dirty, no -g<sha>.
+#
+# The v2 request names KCFLAGS="-mcpu=cortex-a76.cortex-a55 -mtune=cortex-a76".
+# That CPU name is GCC-only; LLVM (including ACK's clang-r416183b) rejects it.
+# The approved clang equivalent is used instead:
+#   -mcpu=cortex-a55 -mtune=cortex-a76
+# A55 is the common feature baseline of the A76/A55 cluster; the A76 is the
+# tuning target. ThinLTO + CFI stay enabled.
+
+name: Build Satetsu Shigure v2 (GKI 5.10)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Pinned ACK commit: "Merge 5.10.274 into android12-5.10-lts".
+  ACK_REPO: https://android.googlesource.com/kernel/common
+  ACK_COMMIT: c5acf8d66b6c3d1957c3bbf410370e06a68a6f40
+  ACK_VERSION: '5.10.274'
+  EXPECTED_MODULE_LAYOUT: '0x7c24b32d'
+
+  # Pinned KernelSU-Next dev-susfs head with the SuSFS v2.4.0 Kconfig.
+  KSUN_REPO: https://github.com/pershoot/KernelSU-Next
+  KSUN_COMMIT: '038d337d07a856891758ad72b246374d89dccccd'
+
+  # Pinned simonpunk/susfs4ksu gki-android12-5.10 head (SuSFS v2.4.0).
+  SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu
+  SUSFS_COMMIT: '6205b1e5c24710b3b07505a2e6984dbba7dcf6a6'
+
+  CLANG_DIR: /home/runner/clang-r416183b
+  KSRC: /home/runner/kernel
+
+jobs:
+  build:
+    name: Image (arm64, ThinLTO + CFI, KSUN + SuSFS + NTSYNC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      KBUILD_BUILD_USER: hiruko-puppetmaster
+      KBUILD_BUILD_HOST: Satetsu-Shigure-v2
+      KBUILD_BUILD_VERSION: '2'
+
+    steps:
+      - name: Reclaim disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/lib/jvm /usr/share/swift /opt/microsoft \
+                      /usr/local/aws-cli /usr/local/.ghcup \
+                      /usr/local/share/powershell /usr/share/miniconda \
+                      /usr/local/go /opt/google/chrome /usr/lib/firefox \
+                      /usr/local/share/chromium
+          sudo apt-get clean
+          df -h /
+          avail="$(df -B1 --output=avail / | tail -n1)"
+          need=$((30 * 1024 * 1024 * 1024))
+          if [ "$avail" -lt "$need" ]; then
+            echo "FAIL: only $avail bytes free; need at least 30 GiB"
+            exit 1
+          fi
+          echo "free space: $avail bytes (>= 30 GiB)"
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc binutils-aarch64-linux-gnu bison build-essential cpio curl \
+            flex gcc-aarch64-linux-gnu libelf-dev libssl-dev libncurses-dev \
+            lz4 patch python3 python3-pip rsync unzip wget xz-utils zip zstd
+
+      - name: Install AOSP clang r416183b
+        run: |
+          set -euo pipefail
+          mkdir -p "$CLANG_DIR"
+          url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz"
+          curl -fsSL --retry 3 -o clang.tar.gz "$url"
+          tar -xzf clang.tar.gz -C "$CLANG_DIR"
+          rm -f clang.tar.gz
+          "$CLANG_DIR/bin/clang" --version
+          "$CLANG_DIR/bin/ld.lld" --version
+          echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout control files
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch pristine ACK source and apply control patches
+        run: |
+          set -euo pipefail
+          url="${ACK_REPO}/+archive/${ACK_COMMIT}.tar.gz"
+          echo "fetching $url"
+          curl -fsSL --retry 3 -o ack.tar.gz "$url"
+          echo "tarball bytes: $(stat -c%s ack.tar.gz)"
+          mkdir -p "$KSRC"
+          tar -xzf ack.tar.gz -C "$KSRC"
+          rm -f ack.tar.gz
+
+          got="$(make -s -C "$KSRC" kernelversion)"
+          echo "source version: $got (expected ${ACK_VERSION})"
+          [ "$got" = "${ACK_VERSION}" ] || {
+            echo "FAIL: tarball is not ${ACK_VERSION}"; exit 1; }
+
+          if top="$(git -C "$KSRC" rev-parse --show-toplevel 2>/dev/null)"; then
+            echo "FAIL: git repository visible from $KSRC at $top"
+            exit 1
+          fi
+          echo "no SCM above $KSRC: release string will be clean"
+
+          cp arch/arm64/configs/satetsu_shigure_v2.fragment "$KSRC/arch/arm64/configs/"
+          cp scripts/satetsu_shigure_v2_tune.sh "$KSRC/"
+          cp -r abi "$KSRC/"
+
+          shopt -s nullglob
+          patch_list=(patches/*.patch)
+          [ ${#patch_list[@]} -ge 1 ] || { echo "FAIL: no patches found"; exit 1; }
+          for p in "${patch_list[@]}"; do
+            echo "applying $p"
+            patch -p1 -d "$KSRC" < "$p"
+          done
+
+          # Source-level guards: the patches must land, not just "apply".
+          grep -A12 '^config STACKPROTECTOR_PER_TASK' "$KSRC/arch/arm64/Kconfig" \
+            | grep -q 'def_bool n'
+          grep -q 'PELT16_LOAD_AVG_MAX 24130' "$KSRC/kernel/sched/sched-pelt.h"
+          grep -q 'pelt_load_avg_period = PELT16_LOAD_AVG_PERIOD' "$KSRC/kernel/sched/pelt.c"
+          grep -q 'androidboot.verifiedbootstate=' "$KSRC/fs/proc/cmdline.c"
+          grep -q 'cmdline_spoof_value' "$KSRC/fs/proc/cmdline.c"
+          grep -q 'mode[[:space:]]*=[[:space:]]*0666' "$KSRC/drivers/misc/ntsync.c"
+          grep -q 'NTSYNC' "$KSRC/drivers/misc/Kconfig"
+          echo "control patches: OK"
+
+      - name: Integrate KernelSU-Next
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o ksun.tar.gz \
+            "${KSUN_REPO}/archive/${KSUN_COMMIT}.tar.gz"
+          mkdir -p /home/runner/ksun-src
+          tar -xzf ksun.tar.gz -C /home/runner/ksun-src --strip-components=1
+          rm -f ksun.tar.gz
+
+          test -f /home/runner/ksun-src/kernel/Kconfig
+          test -f /home/runner/ksun-src/kernel/Kbuild
+          test -f /home/runner/ksun-src/kernel/Makefile
+          grep -q 'config KSU_SUSFS' /home/runner/ksun-src/kernel/Kconfig
+
+          ln -sfn /home/runner/ksun-src/kernel "$KSRC/drivers/kernelsu"
+          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' "$KSRC/drivers/Makefile" || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$KSRC/drivers/Makefile"
+          grep -Fq 'source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig" || \
+            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$KSRC/drivers/Kconfig"
+
+          test -f "$KSRC/drivers/kernelsu/Kconfig"
+          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' "$KSRC/drivers/Makefile"
+          grep -Fq 'source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig"
+          echo "KernelSU-Next ${KSUN_COMMIT}: integrated"
+
+      - name: Integrate SuSFS
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o susfs.tar.gz \
+            "${SUSFS_REPO}/-/archive/${SUSFS_COMMIT}/susfs4ksu-${SUSFS_COMMIT}.tar.gz"
+          mkdir -p /home/runner/susfs4ksu
+          tar -xzf susfs.tar.gz -C /home/runner/susfs4ksu --strip-components=1
+          rm -f susfs.tar.gz
+
+          patch_file="/home/runner/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+          test -f "$patch_file"
+          cp /home/runner/susfs4ksu/kernel_patches/fs/* "$KSRC/fs/"
+          cp /home/runner/susfs4ksu/kernel_patches/include/linux/* "$KSRC/include/linux/"
+          patch -p1 --forward --batch --fuzz=3 -d "$KSRC" < "$patch_file"
+
+          test -f "$KSRC/fs/susfs.c"
+          test -f "$KSRC/include/linux/susfs.h"
+          grep -Fq 'SUSFS_VERSION "v2.4.0"' "$KSRC/include/linux/susfs.h"
+          grep -Fq 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' "$KSRC/fs/Makefile"
+          grep -q 'susfs_statfs_by_dentry' "$KSRC/fs/statfs.c"
+          grep -q 'susfs_spoof_cmdline_or_bootconfig' "$KSRC/fs/proc/bootconfig.c"
+          echo "SuSFS ${SUSFS_COMMIT}: integrated"
+
+      - name: Configure
+        working-directory: ${{ env.KSRC }}
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- gki_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config \
+            arch/arm64/configs/satetsu_shigure_v2.fragment
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Assert ABI-critical and v2 config
+        working-directory: ${{ env.KSRC }}
+        run: |
+          set -euo pipefail
+          echo "=== toolchain as Kconfig sees it ==="
+          clang --version | head -n2
+          ld.lld --version
+          llvm-nm --version 2>/dev/null | head -n1
+          echo "=== config size: $(wc -l < out/.config) lines ==="
+
+          check() {
+            grep -qx "$1" out/.config || {
+              echo "FAIL: expected '$1'"
+              grep -E "^${1%%=*}=" out/.config || echo "  (symbol absent)"
+              exit 1
+            }
+          }
+
+          # v1 ABI invariants.
+          check 'CONFIG_LTO_CLANG_THIN=y'
+          check 'CONFIG_PREEMPT=y'
+          check 'CONFIG_HZ=300'
+          check 'CONFIG_CRYPTO_LZ4=y'
+          check 'CONFIG_NET_SCH_FQ=y'
+          check 'CONFIG_TCP_CONG_BBR=y'
+          check 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+          check 'CONFIG_MODVERSIONS=y'
+          check 'CONFIG_MODULE_SCMVERSION=y'
+          check 'CONFIG_KASAN=y'
+          check 'CONFIG_KASAN_HW_TAGS=y'
+          check 'CONFIG_TRANSPARENT_HUGEPAGE=y'
+          check 'CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y'
+          check 'CONFIG_LOCALVERSION_AUTO=y'
+          check 'CONFIG_LOCALVERSION="-android12-9-Satetsu-Shigure"'
+          check 'CONFIG_MODULE_UNLOAD=y'
+          check 'CONFIG_MODULE_FORCE_LOAD=y'
+          check 'CONFIG_CFI_CLANG=y'
+          check 'CONFIG_SHADOW_CALL_STACK=y'
+          check 'CONFIG_SCHED_MC=y'
+          check 'CONFIG_UCLAMP_TASK=y'
+          check 'CONFIG_UCLAMP_TASK_GROUP=y'
+
+          # KernelSU-Next + SuSFS v2.4.0.
+          check 'CONFIG_KSU=y'
+          check 'CONFIG_KSU_SUSFS=y'
+          check 'CONFIG_KSU_SUSFS_SUS_PATH=y'
+          check 'CONFIG_KSU_SUSFS_SUS_MOUNT=y'
+          check 'CONFIG_KSU_SUSFS_SUS_KSTAT=y'
+          check 'CONFIG_KSU_SUSFS_SPOOF_UNAME=y'
+          check 'CONFIG_KSU_SUSFS_ENABLE_LOG=y'
+          check 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y'
+          check 'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y'
+          check 'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y'
+          check 'CONFIG_KSU_SUSFS_SUS_MAP=y'
+          check 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y'
+
+          # NTSYNC.
+          check 'CONFIG_NTSYNC=y'
+
+          # USB gadget.
+          check 'CONFIG_USB_GADGET=y'
+          check 'CONFIG_USB_CONFIGFS=y'
+          check 'CONFIG_USB_CONFIGFS_UEVENT=y'
+          check 'CONFIG_USB_CONFIGFS_SERIAL=y'
+          check 'CONFIG_USB_CONFIGFS_ACM=y'
+          check 'CONFIG_USB_CONFIGFS_OBEX=y'
+          check 'CONFIG_USB_CONFIGFS_NCM=y'
+          check 'CONFIG_USB_CONFIGFS_ECM=y'
+          check 'CONFIG_USB_CONFIGFS_ECM_SUBSET=y'
+          check 'CONFIG_USB_CONFIGFS_RNDIS=y'
+          check 'CONFIG_USB_CONFIGFS_EEM=y'
+          check 'CONFIG_USB_CONFIGFS_MASS_STORAGE=y'
+          check 'CONFIG_USB_CONFIGFS_F_FS=y'
+          check 'CONFIG_USB_CONFIGFS_F_LB_SS=y'
+          check 'CONFIG_USB_CONFIGFS_F_UAC1=y'
+          check 'CONFIG_USB_CONFIGFS_F_UAC2=y'
+          check 'CONFIG_USB_CONFIGFS_F_MIDI=y'
+          check 'CONFIG_USB_CONFIGFS_F_HID=y'
+          check 'CONFIG_USB_CONFIGFS_F_PRINTER=y'
+          check 'CONFIG_USB_RAW_GADGET=y'
+          check 'CONFIG_USB_DUMMY_HCD=y'
+
+          # USB host.
+          check 'CONFIG_USB=y'
+          check 'CONFIG_USB_XHCI_HCD=y'
+          check 'CONFIG_USB_EHCI_HCD=y'
+          check 'CONFIG_USB_STORAGE=y'
+          check 'CONFIG_USB_UAS=y'
+          check 'CONFIG_USB_ACM=y'
+          check 'CONFIG_USB_SERIAL=y'
+          check 'CONFIG_USB_SERIAL_GENERIC=y'
+          check 'CONFIG_USB_SERIAL_OPTION=y'
+          check 'CONFIG_USB_SERIAL_CH341=y'
+          check 'CONFIG_USB_SERIAL_CP210X=y'
+          check 'CONFIG_USB_SERIAL_FTDI_SIO=y'
+          check 'CONFIG_USB_SERIAL_PL2303=y'
+          check 'CONFIG_USB_USBNET=y'
+          check 'CONFIG_USB_NET_AX8817X=y'
+          check 'CONFIG_USB_NET_CDCETHER=y'
+          check 'CONFIG_USB_NET_CDC_NCM=y'
+          check 'CONFIG_USB_NET_SMSC95XX=y'
+          check 'CONFIG_USB_NET_MCS7830=y'
+          check 'CONFIG_USB_NET_RNDIS_HOST=y'
+          check 'CONFIG_USB_RTL8152=y'
+
+          # Filesystems + zram.
+          check 'CONFIG_F2FS_FS=y'
+          check 'CONFIG_F2FS_FS_COMPRESSION=y'
+          check 'CONFIG_F2FS_FS_LZO=y'
+          check 'CONFIG_F2FS_FS_LZ4=y'
+          check 'CONFIG_F2FS_FS_LZ4HC=y'
+          check 'CONFIG_F2FS_FS_ZSTD=y'
+          check 'CONFIG_F2FS_FS_LZORLE=y'
+          check 'CONFIG_EROFS_FS=y'
+          check 'CONFIG_EROFS_FS_ZIP=y'
+          check 'CONFIG_SQUASHFS=y'
+          check 'CONFIG_SQUASHFS_XZ=y'
+          check 'CONFIG_SQUASHFS_LZ4=y'
+          check 'CONFIG_SQUASHFS_LZO=y'
+          check 'CONFIG_SQUASHFS_ZSTD=y'
+          check 'CONFIG_SQUASHFS_XATTR=y'
+          check 'CONFIG_SQUASHFS_FILE_DIRECT=y'
+          check 'CONFIG_ZSMALLOC=y'
+          check 'CONFIG_ZRAM=y'
+          check 'CONFIG_ZRAM_WRITEBACK=y'
+
+          # Must stay off.
+          for bad in CONFIG_LTO_CLANG_FULL \
+                     CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS \
+                     CONFIG_MODULE_SIG \
+                     CONFIG_TRIM_UNUSED_KSYMS \
+                     CONFIG_STACKPROTECTOR_PER_TASK \
+                     CONFIG_CFS_BANDWIDTH \
+                     CONFIG_USER_NS \
+                     CONFIG_CGROUP_PIDS \
+                     CONFIG_DEVTMPFS_MOUNT \
+                     CONFIG_WERROR \
+                     CONFIG_UAPI_HEADER_TEST \
+                     CONFIG_DEBUG_INFO \
+                     CONFIG_DEFAULT_CUBIC; do
+            if grep -qx "${bad}=y" out/.config; then
+              echo "FAIL: ${bad} must not be enabled"
+              exit 1
+            fi
+          done
+          echo "config assertions: OK"
+
+      - name: Build Image
+        working-directory: ${{ env.KSRC }}
+        env:
+          # Clang equivalent of the requested GCC-only CPU name. See the
+          # header comment for the approval and the A55/A76 rationale.
+          KCFLAGS: "-mcpu=cortex-a55 -mtune=cortex-a76"
+        run: |
+          set -euo pipefail
+          make -k O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image 2>&1 | tee build.log
+
+      - name: Verify release string and build identity
+        working-directory: ${{ env.KSRC }}
+        run: |
+          set -euo pipefail
+          rel="$(make -s O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- kernelrelease | tail -n1)"
+          echo "kernelrelease: $rel"
+          expected="${ACK_VERSION}-android12-9-Satetsu-Shigure"
+          if [ "$rel" != "$expected" ]; then
+            echo "FAIL: expected '$expected', got '$rel'"
+            case "$rel" in
+              *-dirty) echo "hint: tracked files in the source tree were modified" ;;
+              *-g*)    echo "hint: setlocalversion found a git repository above $KSRC" ;;
+            esac
+            exit 1
+          fi
+          grep -Fq "\"$expected\"" out/include/generated/utsrelease.h
+          ! grep -q -- '-dirty' out/include/generated/utsrelease.h
+          ! grep -q -- '-g[0-9a-f]' out/include/generated/utsrelease.h
+          grep -q 'UTS_VERSION.*#2' out/include/generated/compile.h
+          grep -Fq 'LINUX_COMPILE_BY "hiruko-puppetmaster"' out/include/generated/compile.h
+          grep -Fq 'LINUX_COMPILE_HOST "Satetsu-Shigure-v2"' out/include/generated/compile.h
+          echo "release string and build identity: OK"
+          test -s out/arch/arm64/boot/Image
+          ls -l out/arch/arm64/boot/Image
+          echo "RELEASE=$rel" >> "$GITHUB_ENV"
+
+      - name: Verify vendor ABI
+        working-directory: ${{ env.KSRC }}
+        run: |
+          set -euo pipefail
+          # `make Image` links vmlinux, and link-vmlinux.sh runs modpost with
+          # MODPOST_VMLINUX=1, which writes vmlinux.symvers. Module.symvers is
+          # only produced by a modules build, which this job does not do.
+          python3 abi/abi_gate.py \
+            out/vmlinux.symvers \
+            abi/x6882_kernel_required.tsv \
+            android/abi_gki_aarch64.xml \
+            "$EXPECTED_MODULE_LAYOUT"
+
+      - name: Package AnyKernel3
+        run: |
+          set -euo pipefail
+          utc="$(date -u +%Y%m%dT%H%M%SZ)"
+          zip="Satetsu-Shigure-X6882-GKI510-v2-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${utc}.zip"
+          git clone --depth=1 -b android12-5.10 \
+            https://github.com/XTENSEI/GrayRavens-anykernel.git ak3
+          sed -i 's|^kernel.string=.*|kernel.string=Satetsu Shigure GKI 5.10 v2 by Hiruko|' ak3/anykernel.sh
+          sed -i 's|^ui_print "  G R A Y R A V E N S"$|ui_print "  S A T E T S U   S H I G U R E"|' \
+            ak3/anykernel.sh
+          sed -i 's|^ui_print "  G K I   K E R N E L"$|ui_print "  G K I   5 . 1 0   v 2"|' \
+            ak3/anykernel.sh
+          grep -q 'S A T E T S U' ak3/anykernel.sh || {
+            echo "FAIL: recovery banner was not rebranded"; exit 1; }
+          grep -q '^kernel.string=Satetsu Shigure GKI 5.10 v2 by Hiruko$' ak3/anykernel.sh || {
+            echo "FAIL: kernel.string was not rebranded"; exit 1; }
+
+          # Ship gzip, matching the stock boot payload. AnyKernel3 hands the
+          # file straight to magiskboot repack, which does not recompress.
+          gzip -9 -n -c "$KSRC/out/arch/arm64/boot/Image" > ak3/Image.gz
+          test ! -e ak3/Image
+          raw="$(sha256sum "$KSRC/out/arch/arm64/boot/Image" | cut -d' ' -f1)"
+          gz="$(gzip -dc ak3/Image.gz | sha256sum | cut -d' ' -f1)"
+          [ "$raw" = "$gz" ] || { echo "FAIL: Image.gz does not round-trip"; exit 1; }
+          echo "kernel payload: Image.gz $(stat -c%s ak3/Image.gz) bytes (raw $raw)"
+
+          cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_v2_tune.sh" ak3/
+          chmod +x ak3/satetsu_shigure_v2_tune.sh
+          rm -rf ak3/.git ak3/.github ak3/README.md
+          ( cd ak3 && zip -r9 "../${zip}" . -x '*.git*' )
+          sha256sum "$zip" > "${zip}.sha256"
+          cat "${zip}.sha256"
+          echo "ZIP=${zip}" >> "$GITHUB_ENV"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: satetsu-shigure-v2-gki510
+          if-no-files-found: error
+          path: |
+            ${{ github.workspace }}/${{ env.ZIP }}
+            ${{ github.workspace }}/${{ env.ZIP }}.sha256
+            ${{ env.KSRC }}/out/arch/arm64/boot/Image
+            ${{ env.KSRC }}/out/vmlinux.symvers
+            ${{ env.KSRC }}/out/.config
+            ${{ env.KSRC }}/out/include/generated/utsrelease.h
+            ${{ env.KSRC }}/out/include/generated/compile.h
+            ${{ env.KSRC }}/build.log
+            ${{ github.workspace }}/scripts/satetsu_shigure_v2_tune.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="satetsu-shigure-v2-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          {
+            echo "Built from \`${GITHUB_SHA}\` on $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+            echo
+            echo "- kernelrelease: \`${RELEASE}\`"
+            echo "- ACK source: \`${ACK_COMMIT}\` (${ACK_VERSION})"
+            echo "- KernelSU-Next: \`${KSUN_COMMIT}\`"
+            echo "- SuSFS: \`${SUSFS_COMMIT}\` (v2.4.0)"
+            echo "- module_layout: \`$(awk '$2=="module_layout"{print $1}' "$KSRC/out/vmlinux.symvers")\`"
+            echo "- Image bytes: $(stat -c%s "$KSRC/out/arch/arm64/boot/Image")"
+            echo "- KCFLAGS: \`-mcpu=cortex-a55 -mtune=cortex-a76\` (clang equivalent of the GCC-only \`-mcpu=cortex-a76.cortex-a55\`)"
+            echo
+            echo "Verify before flashing:"
+            echo '```'
+            echo "sha256sum -c ${ZIP}.sha256"
+            echo '```'
+            echo
+            echo "The optional tune script is inside the zip as \`satetsu_shigure_v2_tune.sh\`. It never writes charging or thermal nodes."
+          } > release-notes.md
+          gh release create "$tag" "$ZIP" "$ZIP.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "Satetsu Shigure v2 (GKI 5.10 - X6882)" \
+            --notes-file release-notes.md
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-diagnostics-v2
+          if-no-files-found: ignore
+          path: |
+            ${{ env.KSRC }}/out/.config
+            ${{ env.KSRC }}/out/vmlinux.symvers
+            ${{ env.KSRC }}/build.log
+            ${{ env.KSRC }}/out/include/generated/utsrelease.h
+            ${{ env.KSRC }}/out/include/generated/compile.h

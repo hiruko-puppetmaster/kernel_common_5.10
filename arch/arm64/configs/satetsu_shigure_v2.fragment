@@ -1,0 +1,170 @@
+# ---------------------------------------------------------------------------
+# satetsu_shigure_v2.fragment - Infinix Hot 50 4G (X6882 / MT6789)
+# Base: pristine AOSP ACK android12-5.10-lts 5.10.274, pinned by the workflow.
+#
+# Merge with:
+#   scripts/kconfig/merge_config.sh -m -O out out/.config \
+#       arch/arm64/configs/satetsu_shigure_v2.fragment
+#   make O=out ... olddefconfig
+#
+# RULE: only settings that cannot change a genksyms CRC belong here.
+# The 186 vendor modules were built against the frozen GKI KMI in
+# android/abi_gki_aarch64.xml. Any option that adds/removes a struct member
+# reachable from an exported symbol silently changes the ABI. The v1
+# invariants below are therefore kept at their gki_defconfig values.
+#
+# Feature options (KSU/SuSFS/NTSYNC/USB/FS/zram) are all built in (=y), never
+# modules, so the boot image has no new module-loading dependency.
+# ---------------------------------------------------------------------------
+
+# --- Branding (no ABI effect) ----------------------------------------------
+CONFIG_LOCALVERSION="-android12-9-Satetsu-Shigure"
+
+# --- Link time optimisation ------------------------------------------------
+CONFIG_LTO_CLANG_THIN=y
+# CONFIG_LTO_CLANG_FULL is not set
+CONFIG_CFI_CLANG=y
+CONFIG_SHADOW_CALL_STACK=y
+
+# --- Scheduler / timer -----------------------------------------------------
+CONFIG_HZ_300=y
+CONFIG_PREEMPT=y
+CONFIG_SCHED_MC=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y
+# The 16 ms PELT halflife is compiled in by patches/0002; the "pelt=" early
+# parameter still allows 8 or 32 ms for debugging.
+# X6882 spec: these four must stay off.
+# CONFIG_CFS_BANDWIDTH is not set
+# CONFIG_USER_NS is not set
+# CONFIG_CGROUP_PIDS is not set
+# CONFIG_DEVTMPFS_MOUNT is not set
+
+# --- Networking ------------------------------------------------------------
+CONFIG_NET_SCH_FQ=y
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_DEFAULT_BBR=y
+# CONFIG_DEFAULT_CUBIC is not set
+CONFIG_DEFAULT_TCP_CONG="bbr"
+
+# --- Crypto ----------------------------------------------------------------
+CONFIG_CRYPTO_LZ4=y
+
+# --- Module loading --------------------------------------------------------
+CONFIG_MODULE_FORCE_LOAD=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_MODVERSIONS=y
+CONFIG_MODULE_SCMVERSION=y
+CONFIG_LOCALVERSION_AUTO=y
+# CONFIG_TRIM_UNUSED_KSYMS is not set
+# CONFIG_MODULE_SIG is not set
+
+# --- ABI invariants --------------------------------------------------------
+CONFIG_TRANSPARENT_HUGEPAGE=y
+CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
+# CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS is not set
+CONFIG_KASAN=y
+CONFIG_KASAN_HW_TAGS=y
+# patches/0001 keeps the global __stack_chk_guard the vendor modules import.
+# CONFIG_STACKPROTECTOR_PER_TASK is not set
+
+# --- Build time ------------------------------------------------------------
+# CONFIG_DEBUG_INFO is not set
+# CONFIG_WERROR is not set
+# CONFIG_UAPI_HEADER_TEST is not set
+
+# --- KernelSU-Next + SuSFS v2.4.0 ------------------------------------------
+# KernelSU-Next dev-susfs is pinned by the workflow. SuSFS is the external
+# gki-android12-5.10 patch, so CONFIG_KSU_SUSFS* come from the pinned
+# KernelSU-Next Kconfig and fs/susfs.c comes from the SuSFS patch.
+CONFIG_KSU=y
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+
+# --- NTSYNC ----------------------------------------------------------------
+# patches/0004 adds drivers/misc/ntsync.c and include/uapi/linux/ntsync.h.
+# The misc device is created with mode 0666 so Wine/Proton can open it as the
+# app user; the driver itself performs no SELinux bypass.
+CONFIG_NTSYNC=y
+
+# --- USB gadget stack ------------------------------------------------------
+CONFIG_USB_GADGET=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_UEVENT=y
+CONFIG_USB_CONFIGFS_SERIAL=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_CONFIGFS_OBEX=y
+CONFIG_USB_CONFIGFS_NCM=y
+CONFIG_USB_CONFIGFS_ECM=y
+CONFIG_USB_CONFIGFS_ECM_SUBSET=y
+CONFIG_USB_CONFIGFS_RNDIS=y
+CONFIG_USB_CONFIGFS_EEM=y
+CONFIG_USB_CONFIGFS_MASS_STORAGE=y
+CONFIG_USB_CONFIGFS_F_FS=y
+CONFIG_USB_CONFIGFS_F_LB_SS=y
+CONFIG_USB_CONFIGFS_F_UAC1=y
+CONFIG_USB_CONFIGFS_F_UAC2=y
+CONFIG_USB_CONFIGFS_F_MIDI=y
+CONFIG_USB_CONFIGFS_F_HID=y
+CONFIG_USB_CONFIGFS_F_PRINTER=y
+CONFIG_USB_RAW_GADGET=y
+CONFIG_USB_DUMMY_HCD=y
+# MTP/PTP are userspace FunctionFS (CONFIG_USB_CONFIGFS_F_FS) on this tree;
+# there is no in-kernel f_mtp/f_ptp. UVC, TCM and ACC are omitted because
+# their VIDEO_V4L2 / TARGET_CORE / HID dependencies are not in gki_defconfig.
+
+# --- USB host stack --------------------------------------------------------
+CONFIG_USB=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_STORAGE=y
+CONFIG_USB_UAS=y
+CONFIG_USB_ACM=y
+CONFIG_USB_SERIAL=y
+CONFIG_USB_SERIAL_GENERIC=y
+CONFIG_USB_SERIAL_OPTION=y
+CONFIG_USB_SERIAL_CH341=y
+CONFIG_USB_SERIAL_CP210X=y
+CONFIG_USB_SERIAL_FTDI_SIO=y
+CONFIG_USB_SERIAL_PL2303=y
+CONFIG_USB_USBNET=y
+CONFIG_USB_NET_AX8817X=y
+CONFIG_USB_NET_CDCETHER=y
+CONFIG_USB_NET_CDC_NCM=y
+CONFIG_USB_NET_SMSC95XX=y
+CONFIG_USB_NET_MCS7830=y
+CONFIG_USB_NET_RNDIS_HOST=y
+CONFIG_USB_RTL8152=y
+
+# --- Filesystems -----------------------------------------------------------
+CONFIG_F2FS_FS=y
+CONFIG_F2FS_FS_COMPRESSION=y
+CONFIG_F2FS_FS_LZO=y
+CONFIG_F2FS_FS_LZ4=y
+CONFIG_F2FS_FS_LZ4HC=y
+CONFIG_F2FS_FS_ZSTD=y
+CONFIG_F2FS_FS_LZORLE=y
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_ZIP=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_XZ=y
+CONFIG_SQUASHFS_LZ4=y
+CONFIG_SQUASHFS_LZO=y
+CONFIG_SQUASHFS_ZSTD=y
+CONFIG_SQUASHFS_XATTR=y
+CONFIG_SQUASHFS_FILE_DIRECT=y
+
+# --- zram ------------------------------------------------------------------
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_WRITEBACK=y

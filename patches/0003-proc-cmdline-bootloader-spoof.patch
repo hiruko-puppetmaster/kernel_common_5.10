@@ -1,0 +1,84 @@
+diff -ruN a/fs/proc/cmdline.c b/fs/proc/cmdline.c
+--- a/fs/proc/cmdline.c	2026-11-29 12:17:27.916260653 +0000
++++ b/fs/proc/cmdline.c	2026-11-29 12:17:28.512260653 +0000
+@@ -1,13 +1,79 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/fs.h>
+ #include <linux/init.h>
++#include <linux/kernel.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/string.h>
++
++/*
++ * X6882 bootloader state spoofing.
++ *
++ * Play Integrity and several banking/DRM clients read these four tokens from
++ * /proc/cmdline. The retail bootloader leaves the device orange and unlocked,
++ * so report the locked, verified-boot state instead. Only the value of a
++ * matching token is replaced; the key, token order, duplicate tokens and every
++ * other androidboot.* entry are passed through byte for byte.
++ */
++static const struct cmdline_spoof_entry {
++	const char *key;
++	const char *value;
++} cmdline_spoof[] = {
++	{ "androidboot.verifiedbootstate=", "green" },
++	{ "androidboot.flash.locked=", "1" },
++	{ "androidboot.vbmeta.device_state=", "locked" },
++	{ "androidboot.veritymode=", "enforcing" },
++};
++
++/*
++ * Return the replacement value for token[0..len), or NULL when the token is
++ * not one of the spoofed keys. The key comparison includes the '=' so that
++ * e.g. androidboot.veritymode.managed is not mistaken for androidboot.veritymode.
++ */
++static const char *cmdline_spoof_value(const char *token, size_t len)
++{
++	const char *eq = memchr(token, '=', len);
++	size_t klen;
++	int i;
++
++	if (!eq)
++		return NULL;
++
++	klen = eq - token + 1;
++	for (i = 0; i < ARRAY_SIZE(cmdline_spoof); i++) {
++		if (klen == strlen(cmdline_spoof[i].key) &&
++		    !memcmp(token, cmdline_spoof[i].key, klen))
++			return cmdline_spoof[i].value;
++	}
++
++	return NULL;
++}
+ 
+ static int cmdline_proc_show(struct seq_file *m, void *v)
+ {
+-	seq_puts(m, saved_command_line);
++	const char *p = saved_command_line;
++
++	while (*p) {
++		const char *end = strchrnul(p, ' ');
++		size_t len = end - p;
++		const char *value = cmdline_spoof_value(p, len);
++
++		if (value) {
++			const char *eq = memchr(p, '=', len);
++
++			seq_write(m, p, eq - p + 1);
++			seq_puts(m, value);
++		} else {
++			seq_write(m, p, len);
++		}
++
++		if (!*end)
++			break;
++		seq_putc(m, ' ');
++		p = end + 1;
++	}
+ 	seq_putc(m, '\n');
++
+ 	return 0;
+ }
+ 

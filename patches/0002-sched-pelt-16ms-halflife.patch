@@ -1,0 +1,74 @@
+diff -ruN a/kernel/sched/pelt.c b/kernel/sched/pelt.c
+--- a/kernel/sched/pelt.c	2026-11-29 12:17:27.768260653 +0000
++++ b/kernel/sched/pelt.c	2026-11-29 12:17:28.504260653 +0000
+@@ -28,9 +28,14 @@
+ #include "sched.h"
+ #include "pelt.h"
+ 
+-int pelt_load_avg_period = PELT32_LOAD_AVG_PERIOD;
+-int pelt_load_avg_max = PELT32_LOAD_AVG_MAX;
+-const u32 *pelt_runnable_avg_yN_inv = pelt32_runnable_avg_yN_inv;
++/*
++ * X6882: default to the 16 ms halflife. The table and LOAD_AVG_MAX are
++ * recomputed in sched-pelt.h; struct sched_avg is untouched. The existing
++ * "pelt=" early parameter and set_pelt_halflife() still allow 8 or 32 ms.
++ */
++int pelt_load_avg_period = PELT16_LOAD_AVG_PERIOD;
++int pelt_load_avg_max = PELT16_LOAD_AVG_MAX;
++const u32 *pelt_runnable_avg_yN_inv = pelt16_runnable_avg_yN_inv;
+ 
+ int get_pelt_halflife(void)
+ {
+@@ -50,6 +55,12 @@
+ 		pelt_runnable_avg_yN_inv = pelt8_runnable_avg_yN_inv;
+ 		pr_info("PELT half life is set to %dms\n", num);
+ 		break;
++	case PELT16_LOAD_AVG_PERIOD:
++		pelt_load_avg_period = PELT16_LOAD_AVG_PERIOD;
++		pelt_load_avg_max = PELT16_LOAD_AVG_MAX;
++		pelt_runnable_avg_yN_inv = pelt16_runnable_avg_yN_inv;
++		pr_info("PELT half life is set to %dms\n", num);
++		break;
+ 	case PELT32_LOAD_AVG_PERIOD:
+ 		pelt_load_avg_period = PELT32_LOAD_AVG_PERIOD;
+ 		pelt_load_avg_max = PELT32_LOAD_AVG_MAX;
+@@ -89,7 +100,7 @@
+ 
+ /*
+  * Approximate:
+- *   val * y^n,    where y^32 ~= 0.5 (~1 scheduling period)
++ *   val * y^n,    where y^LOAD_AVG_PERIOD ~= 0.5 (~1 scheduling period)
+  */
+ static u64 decay_load(u64 val, u64 n)
+ {
+diff -ruN a/kernel/sched/sched-pelt.h b/kernel/sched/sched-pelt.h
+--- a/kernel/sched/sched-pelt.h	2026-11-29 12:17:27.848260653 +0000
++++ b/kernel/sched/sched-pelt.h	2026-11-29 12:17:28.504260653 +0000
+@@ -21,6 +21,27 @@
+ #define PELT8_LOAD_AVG_PERIOD 8
+ #define PELT8_LOAD_AVG_MAX 12336
+ 
++/*
++ * 16 ms halflife (y^16 == 0.5). Every entry is the even-indexed subset of the
++ * 32 ms table above, because y16^n == y32^(2n); the values therefore need no
++ * separate rounding. LOAD_AVG_MAX is the fixed point of
++ *
++ *     max = ((max * y * 2^32) >> 32) + 1024
++ *
++ * computed exactly as Documentation/scheduler/sched-pelt does it. Running
++ * that generator with HALFLIFE 32 reproduces PELT32_LOAD_AVG_MAX 47742 and
++ * this table, which is the cross-check for the 16 ms numbers.
++ */
++static const u32 pelt16_runnable_avg_yN_inv[] __maybe_unused = {
++	0xffffffff, 0xf5257d14, 0xeac0c6e6, 0xe0ccdeeb,
++	0xd744fcc9, 0xce248c14, 0xc5672a10, 0xbd08a39e,
++	0xb504f333, 0xad583ee9, 0xa5fed6a9, 0x9ef5325f,
++	0x9837f050, 0x91c3d373, 0x8b95c1e3, 0x85aac367,
++};
++
++#define PELT16_LOAD_AVG_PERIOD 16
++#define PELT16_LOAD_AVG_MAX 24130
++
+ extern const u32 *pelt_runnable_avg_yN_inv;
+ extern int pelt_load_avg_period;
+ extern int pelt_load_avg_max;
