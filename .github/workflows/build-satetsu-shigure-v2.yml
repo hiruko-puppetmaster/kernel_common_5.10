@@ -9,6 +9,15 @@
 #   - /proc/cmdline bootloader-state filter (green / locked / enforcing)
 #   - USB gadget + host stack, F2FS/EROFS/SquashFS, zram writeback
 #
+# Dispatch inputs:
+#   variant=v2 (default) - the published baseline, byte-for-byte the same
+#                          config as release satetsu-shigure-v2-2-1.
+#   variant=v3           - v2 plus every container/namespace option
+#                          Droidspaces v7.2.0 needs: PID_NS, IPC_NS + SYSVIPC,
+#                          USER_NS, CGROUP_PIDS, CFS_BANDWIDTH, DEVTMPFS,
+#                          MACVLAN, IP6_NF_NAT + MASQUERADE.
+#                          abi/abi_gate.py still has the final say.
+#
 # The source is the pristine AOSP ACK android12-5.10-lts 5.10.274 tarball at
 # ACK_COMMIT. This repository is only the control plane: workflow, fragment,
 # patches/, abi/ and the tune script. The old Zenithed kernel tree checked in
@@ -29,11 +38,19 @@ name: Build Satetsu Shigure v2 (GKI 5.10)
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "Config variant to build (v2 = published baseline, v3 = container/namespace)"
+        type: choice
+        options: [v2, v3]
+        default: v2
 
 permissions:
   contents: write
 
 env:
+  # v2 is the published baseline; v3 adds the container/namespace features.
+  VARIANT: ${{ github.event.inputs.variant || 'v2' }}
   # Pinned ACK commit: "Merge 5.10.274 into android12-5.10-lts".
   ACK_REPO: https://android.googlesource.com/kernel/common
   ACK_COMMIT: c5acf8d66b6c3d1957c3bbf410370e06a68a6f40
@@ -59,7 +76,7 @@ jobs:
 
     env:
       KBUILD_BUILD_USER: hiruko-puppetmaster
-      KBUILD_BUILD_HOST: Satetsu-Shigure-v2
+      KBUILD_BUILD_HOST: Satetsu-Shigure-${{ github.event.inputs.variant || 'v2' }}
       KBUILD_BUILD_VERSION: '2'
 
     steps:
@@ -131,7 +148,7 @@ jobs:
           fi
           echo "no SCM above $KSRC: release string will be clean"
 
-          cp arch/arm64/configs/satetsu_shigure_v2.fragment "$KSRC/arch/arm64/configs/"
+          cp "arch/arm64/configs/satetsu_shigure_${VARIANT}.fragment" "$KSRC/arch/arm64/configs/"
           cp scripts/satetsu_shigure_v2_tune.sh "$KSRC/"
           cp -r abi "$KSRC/"
 
@@ -213,11 +230,11 @@ jobs:
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- gki_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config \
-            arch/arm64/configs/satetsu_shigure_v2.fragment
+            "arch/arm64/configs/satetsu_shigure_${VARIANT}.fragment"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
-      - name: Assert ABI-critical and v2 config
+      - name: Assert ABI-critical and ${{ github.event.inputs.variant || 'v2' }} config
         working-directory: ${{ env.KSRC }}
         run: |
           set -euo pipefail
@@ -343,20 +360,37 @@ jobs:
           check 'CONFIG_ZRAM=y'
           check 'CONFIG_ZRAM_WRITEBACK=y'
 
-          # Must stay off.
-          for bad in CONFIG_LTO_CLANG_FULL \
-                     CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS \
-                     CONFIG_MODULE_SIG \
-                     CONFIG_TRIM_UNUSED_KSYMS \
-                     CONFIG_STACKPROTECTOR_PER_TASK \
-                     CONFIG_CFS_BANDWIDTH \
-                     CONFIG_USER_NS \
-                     CONFIG_CGROUP_PIDS \
-                     CONFIG_DEVTMPFS_MOUNT \
-                     CONFIG_WERROR \
-                     CONFIG_UAPI_HEADER_TEST \
-                     CONFIG_DEBUG_INFO \
-                     CONFIG_DEFAULT_CUBIC; do
+          # v3: container / namespace features requested for Droidspaces.
+          if [ "$VARIANT" = v3 ]; then
+            check 'CONFIG_PID_NS=y'
+            check 'CONFIG_IPC_NS=y'
+            check 'CONFIG_SYSVIPC=y'
+            check 'CONFIG_USER_NS=y'
+            check 'CONFIG_CGROUP_PIDS=y'
+            check 'CONFIG_CFS_BANDWIDTH=y'
+            check 'CONFIG_DEVTMPFS=y'
+            check 'CONFIG_MACVLAN=y'
+            check 'CONFIG_IP6_NF_NAT=y'
+            check 'CONFIG_IP6_NF_TARGET_MASQUERADE=y'
+            check 'CONFIG_NF_NAT=y'
+            check 'CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y'
+          fi
+
+          # Must stay off. v3 deliberately turns three of these on.
+          bad_list="CONFIG_LTO_CLANG_FULL \
+                    CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS \
+                    CONFIG_MODULE_SIG \
+                    CONFIG_TRIM_UNUSED_KSYMS \
+                    CONFIG_STACKPROTECTOR_PER_TASK \
+                    CONFIG_DEVTMPFS_MOUNT \
+                    CONFIG_WERROR \
+                    CONFIG_UAPI_HEADER_TEST \
+                    CONFIG_DEBUG_INFO \
+                    CONFIG_DEFAULT_CUBIC"
+          if [ "$VARIANT" = v2 ]; then
+            bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_USER_NS CONFIG_CGROUP_PIDS"
+          fi
+          for bad in $bad_list; do
             if grep -qx "${bad}=y" out/.config; then
               echo "FAIL: ${bad} must not be enabled"
               exit 1
@@ -396,7 +430,7 @@ jobs:
           ! grep -q -- '-g[0-9a-f]' out/include/generated/utsrelease.h
           grep -q 'UTS_VERSION.*#2' out/include/generated/compile.h
           grep -Fq 'LINUX_COMPILE_BY "hiruko-puppetmaster"' out/include/generated/compile.h
-          grep -Fq 'LINUX_COMPILE_HOST "Satetsu-Shigure-v2"' out/include/generated/compile.h
+          grep -Fq "LINUX_COMPILE_HOST \"Satetsu-Shigure-${VARIANT}\"" out/include/generated/compile.h
           # KernelSU-Next manager MINIMAL_SUPPORTED_KERNEL is 33188. A
           # source tree without .git falls back to 1, so fail loudly here.
           ksu_ver="$(grep -oE 'KernelSU-Next version: [0-9]+' build.log | tail -n1 | awk '{print $NF}')"
@@ -427,17 +461,18 @@ jobs:
         run: |
           set -euo pipefail
           utc="$(date -u +%Y%m%dT%H%M%SZ)"
-          zip="Satetsu-Shigure-X6882-GKI510-v2-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${utc}.zip"
+          zip="Satetsu-Shigure-X6882-GKI510-${VARIANT}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${utc}.zip"
+          vnum="${VARIANT#v}"
           git clone --depth=1 -b android12-5.10 \
             https://github.com/XTENSEI/GrayRavens-anykernel.git ak3
-          sed -i 's|^kernel.string=.*|kernel.string=Satetsu Shigure GKI 5.10 v2 by Hiruko|' ak3/anykernel.sh
+          sed -i "s|^kernel.string=.*|kernel.string=Satetsu Shigure GKI 5.10 ${VARIANT} by Hiruko|" ak3/anykernel.sh
           sed -i 's|^ui_print "  G R A Y R A V E N S"$|ui_print "  S A T E T S U   S H I G U R E"|' \
             ak3/anykernel.sh
-          sed -i 's|^ui_print "  G K I   K E R N E L"$|ui_print "  G K I   5 . 1 0   v 2"|' \
+          sed -i "s|^ui_print \"  G K I   K E R N E L\"\$|ui_print \"  G K I   5 . 1 0   v ${vnum}\"|" \
             ak3/anykernel.sh
           grep -q 'S A T E T S U' ak3/anykernel.sh || {
             echo "FAIL: recovery banner was not rebranded"; exit 1; }
-          grep -q '^kernel.string=Satetsu Shigure GKI 5.10 v2 by Hiruko$' ak3/anykernel.sh || {
+          grep -q "^kernel.string=Satetsu Shigure GKI 5.10 ${VARIANT} by Hiruko\$" ak3/anykernel.sh || {
             echo "FAIL: kernel.string was not rebranded"; exit 1; }
 
           # Ship gzip, matching the stock boot payload. AnyKernel3 hands the
@@ -460,7 +495,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: satetsu-shigure-v2-gki510
+          name: satetsu-shigure-${{ github.event.inputs.variant || 'v2' }}-gki510
           if-no-files-found: error
           path: |
             ${{ github.workspace }}/${{ env.ZIP }}
@@ -478,10 +513,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="satetsu-shigure-v2-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          tag="satetsu-shigure-${VARIANT}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           {
             echo "Built from \`${GITHUB_SHA}\` on $(date -u +%Y-%m-%dT%H:%M:%SZ)."
             echo
+            echo "- variant: \`${VARIANT}\`"
             echo "- kernelrelease: \`${RELEASE}\`"
             echo "- ACK source: \`${ACK_COMMIT}\` (${ACK_VERSION})"
             echo "- KernelSU-Next: \`${KSUN_COMMIT}\`"
@@ -496,17 +532,19 @@ jobs:
             echo '```'
             echo
             echo "The optional tune script is inside the zip as \`satetsu_shigure_v2_tune.sh\`. It never writes charging or thermal nodes."
+            echo
+            cat "$GITHUB_WORKSPACE/RELEASE_FEATURES_${VARIANT}.md"
           } > release-notes.md
           gh release create "$tag" "$ZIP" "$ZIP.sha256" \
             --target "$GITHUB_SHA" \
-            --title "Satetsu Shigure v2 (GKI 5.10 - X6882)" \
+            --title "Satetsu Shigure ${VARIANT} (GKI 5.10 - X6882)" \
             --notes-file release-notes.md
 
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: failure-diagnostics-v2
+          name: failure-diagnostics-${{ github.event.inputs.variant || 'v2' }}
           if-no-files-found: ignore
           path: |
             ${{ env.KSRC }}/out/.config
