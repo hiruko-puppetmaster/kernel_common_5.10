@@ -1,7 +1,9 @@
 # Build Satetsu Shigure v2 - GKI 5.10 for Infinix Hot 50 4G (X6882 / MT6789)
 #
 # v2 = the validated v1 ABI/build recipe plus:
-#   - KernelSU-Next (dev-susfs) + SuSFS v2.4.0
+#   - KernelSU-Next (dev-susfs) + SuSFS v2.4.0. KernelSU-Next is cloned with
+#     git history so its Kbuild derives a real KSU_VERSION; a tarball would
+#     fall back to 1, below the manager's MINIMAL_SUPPORTED_KERNEL (33188).
 #   - NTSYNC (in-tree misc driver, /dev/ntsync mode 0666)
 #   - 16 ms PELT halflife (runtime "pelt=" still selects 8/32 ms)
 #   - /proc/cmdline bootloader-state filter (green / locked / enforcing)
@@ -155,11 +157,15 @@ jobs:
       - name: Integrate KernelSU-Next
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o ksun.tar.gz \
-            "${KSUN_REPO}/archive/${KSUN_COMMIT}.tar.gz"
-          mkdir -p /home/runner/ksun-src
-          tar -xzf ksun.tar.gz -C /home/runner/ksun-src --strip-components=1
-          rm -f ksun.tar.gz
+          # Clone with history, not a tarball. The Kbuild derives KSU_VERSION
+          # from git; a tarball has no .git and silently falls back to 1,
+          # which is below the KernelSU-Next manager's minimum (33188).
+          rm -rf /home/runner/ksun-src
+          GIT_TERMINAL_PROMPT=0 git clone --filter=blob:none --no-checkout \
+            "$KSUN_REPO" /home/runner/ksun-src
+          git -C /home/runner/ksun-src checkout "$KSUN_COMMIT"
+          test -d /home/runner/ksun-src/.git
+          test "$(git -C /home/runner/ksun-src rev-parse HEAD)" = "$KSUN_COMMIT"
 
           test -f /home/runner/ksun-src/kernel/Kconfig
           test -f /home/runner/ksun-src/kernel/Kbuild
@@ -391,6 +397,14 @@ jobs:
           grep -q 'UTS_VERSION.*#2' out/include/generated/compile.h
           grep -Fq 'LINUX_COMPILE_BY "hiruko-puppetmaster"' out/include/generated/compile.h
           grep -Fq 'LINUX_COMPILE_HOST "Satetsu-Shigure-v2"' out/include/generated/compile.h
+          # KernelSU-Next manager MINIMAL_SUPPORTED_KERNEL is 33188. A
+          # source tree without .git falls back to 1, so fail loudly here.
+          ksu_ver="$(grep -oE 'KernelSU-Next version: [0-9]+' build.log | tail -n1 | awk '{print $NF}')"
+          echo "KernelSU-Next version: ${ksu_ver:-missing}"
+          [ -n "$ksu_ver" ] && [ "$ksu_ver" -ge 33188 ] || {
+            echo "FAIL: KernelSU-Next version ${ksu_ver:-missing} is below 33188"
+            exit 1
+          }
           echo "release string and build identity: OK"
           test -s out/arch/arm64/boot/Image
           ls -l out/arch/arm64/boot/Image
