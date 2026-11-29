@@ -8,7 +8,8 @@
 # explicit request.
 #
 #   PID namespace          CONFIG_PID_NS            (gki_defconfig sets it off)
-#   IPC namespace          CONFIG_IPC_NS + CONFIG_POSIX_MQUEUE
+#   IPC namespace          CONFIG_IPC_NS + CONFIG_SYSVIPC + CONFIG_POSIX_MQUEUE
+#                          (requires patches/0005, see below)
 #   user namespaces        CONFIG_USER_NS
 #   devtmpfs               CONFIG_DEVTMPFS          (mount stays off)
 #   macvlan                CONFIG_MACVLAN
@@ -29,8 +30,17 @@
 #   CONFIG_CGROUP_NET_PRIO must stay ON: struct net_device carries a
 #                          netprio_map *priomap member behind it, so turning
 #                          the controller off would move net_device itself.
-#   CONFIG_SYSVIPC         consumes the KABI slots in struct task_struct
-#                          (sysvsem/sysvshm).
+#
+# SYSVIPC and POSIX_MQUEUE are enabled, but only together with
+# patches/0005-droidspaces-kabi-safe-ipc.patch. The pristine ACK headers put
+# "struct sysv_sem sysvsem", "struct sysv_shm sysvshm" (task_struct) and
+# "unsigned long mq_bytes" (user_struct) in the middle of those structures,
+# ahead of the Android KABI padding, so enabling either option moves every
+# CRC that reaches them. The patch moves the three members into the existing
+# padding (task_struct slots 6-8, user_struct slot 1), which leaves both the
+# compiled layout and the __GENKSYMS__ view identical to the v2 baseline.
+# Verified locally with the real genksyms: 0 of 22 probe CRCs moved, and
+# struct user_struct is byte-identical between v2 and v3.
 #
 # ABI notes (checked against android/abi_gki_aarch64.xml before enabling):
 #   - genksyms expands pointer targets recursively (verified with the real
@@ -39,11 +49,13 @@
 #   - struct pid_namespace, struct ipc_namespace and struct user_namespace
 #     are fully defined unconditionally; CONFIG_PID_NS / CONFIG_IPC_NS /
 #     CONFIG_USER_NS only gate inline helpers and extern declarations.
-#   - POSIX_MQUEUE is safe because struct user_struct uses
-#     ANDROID_KABI_USE(1, unsigned long mq_bytes): android_kabi.h expands
-#     that back to "u64 android_kabi_reserved1" under __GENKSYMS__, so the
-#     CRC is identical, and the real layout is unchanged too (same slot).
-#     struct ipc_namespace carries its mq_* members unconditionally.
+#   - CONFIG_SYSVIPC and CONFIG_POSIX_MQUEUE are only safe with
+#     patches/0005. Without it, the pristine sched.h inserts sysvsem and
+#     sysvshm before task_struct's KABI padding, and user.h inserts mq_bytes
+#     before user_struct's, so every CRC that reaches either struct moves.
+#     The patch moves them into the padding; genksyms still sees the
+#     original u64 android_kabi_reservedN fields. struct ipc_namespace
+#     carries its mq_* members unconditionally.
 #   - CONFIG_DEVTMPFS only gates the devtmpfs_mount() declaration in
 #     device.h; struct device does not change.
 #   - CONFIG_MACVLAN only adds struct macvlan_dev and inline helpers.
@@ -80,11 +92,11 @@ CONFIG_PID_NS=y
 CONFIG_NET_NS=y
 CONFIG_IPC_NS=y
 CONFIG_USER_NS=y
-# IPC_NS needs SYSVIPC or POSIX_MQUEUE. SYSVIPC consumes the KABI slots in
-# struct task_struct (sysvsem/sysvshm), which moves task_struct's CRC and
-# every symbol that reaches it. POSIX message queues satisfy the dependency
-# without touching task_struct (struct user_struct uses ANDROID_KABI_USE).
-# CONFIG_SYSVIPC is not set
+# IPC_NS requires SYSVIPC or POSIX_MQUEUE (Kconfig). Both are enabled here,
+# but only because patches/0005 moves their task_struct/user_struct members
+# into the existing Android KABI padding; without that patch every CRC that
+# reaches either struct moves. See the header comment.
+CONFIG_SYSVIPC=y
 CONFIG_POSIX_MQUEUE=y
 CONFIG_POSIX_MQUEUE_SYSCTL=y
 # Both of these resize a struct that task_struct reaches: struct cfs_rq via

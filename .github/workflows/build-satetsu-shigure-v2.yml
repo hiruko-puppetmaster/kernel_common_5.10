@@ -12,14 +12,16 @@
 # Dispatch inputs:
 #   variant=v2 (default) - the published baseline, byte-for-byte the same
 #                          config as release satetsu-shigure-v2-2-1.
-#   variant=v3           - v2 plus the ABI-neutral container/namespace
-#                          options Droidspaces v7.2.0 asks for: PID_NS,
-#                          IPC_NS + POSIX_MQUEUE, USER_NS, DEVTMPFS, MACVLAN,
-#                          IP6_NF_NAT + MASQUERADE.
-#                          CFS_BANDWIDTH and CGROUP_PIDS are deliberately
-#                          excluded: both resize a struct that task_struct
-#                          reaches, so they would drift every vendor CRC.
-#                          abi/abi_gate.py still has the final say.
+#   variant=v3           - v2 plus the container/namespace options
+#                          Droidspaces v7.2.0 asks for: PID_NS,
+#                          IPC_NS + SYSVIPC + POSIX_MQUEUE, USER_NS,
+#                          DEVTMPFS, MACVLAN, IP6_NF_NAT + MASQUERADE.
+#                          SYSVIPC/POSIX_MQUEUE are enabled only together
+#                          with patches/0005, which keeps their struct
+#                          members inside the Android KABI padding.
+#                          CFS_BANDWIDTH and CGROUP_PIDS stay excluded:
+#                          each resizes a struct that task_struct reaches.
+#                          abi/abi_gate.py has the final say.
 #
 # The source is the pristine AOSP ACK android12-5.10-lts 5.10.274 tarball at
 # ACK_COMMIT. This repository is only the control plane: workflow, fragment,
@@ -193,6 +195,10 @@ jobs:
           grep -q 'cmdline_spoof_value' "$KSRC/fs/proc/cmdline.c"
           grep -q 'mode[[:space:]]*=[[:space:]]*0666' "$KSRC/drivers/misc/ntsync.c"
           grep -q 'NTSYNC' "$KSRC/drivers/misc/Kconfig"
+          # patches/0005 must move the SYSVIPC/POSIX_MQUEUE members into the
+          # KABI padding, not merely apply.
+          grep -q 'ANDROID_KABI_USE(6, struct sysv_sem sysvsem)' "$KSRC/include/linux/sched.h"
+          grep -q 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' "$KSRC/include/linux/sched/user.h"
           echo "control patches: OK"
 
       - name: Integrate KernelSU-Next
@@ -387,13 +393,17 @@ jobs:
           check 'CONFIG_ZRAM=y'
           check 'CONFIG_ZRAM_WRITEBACK=y'
 
-          # v3: the container / namespace features Droidspaces asked for that
-          # are ABI-neutral. CFS_BANDWIDTH and CGROUP_PIDS are deliberately
-          # absent: both resize a struct that task_struct reaches (struct
-          # cfs_rq via sched_entity, struct css_set via CGROUP_SUBSYS_COUNT).
+          # v3: the container / namespace features Droidspaces asked for.
+          # SYSVIPC and POSIX_MQUEUE are only enabled together with
+          # patches/0005, which moves their struct members into the Android
+          # KABI padding. CFS_BANDWIDTH and CGROUP_PIDS stay off: each one
+          # resizes a struct that task_struct reaches (cfs_rq via
+          # sched_entity, css_set via CGROUP_SUBSYS_COUNT) and the padding
+          # cannot absorb them.
           if [ "$VARIANT" = v3 ]; then
             check 'CONFIG_PID_NS=y'
             check 'CONFIG_IPC_NS=y'
+            check 'CONFIG_SYSVIPC=y'
             check 'CONFIG_POSIX_MQUEUE=y'
             check 'CONFIG_POSIX_MQUEUE_SYSCTL=y'
             check 'CONFIG_USER_NS=y'
@@ -406,14 +416,15 @@ jobs:
             # struct net_device has a netprio_map *priomap member behind this.
             check 'CONFIG_CGROUP_NET_PRIO=y'
             # ABI invariants for this variant.
-            for off in CONFIG_SYSVIPC CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
+            for off in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
               grep -qx "# ${off} is not set" out/.config || {
                 echo "FAIL: ${off} must stay off (it moves a KMI-reachable struct)"
                 exit 1; }
             done
           fi
 
-          # Must stay off. v3 deliberately turns three of these on.
+          # Must stay off. The per-variant block below adds the options that
+          # v2 or v3 specifically must not enable.
           bad_list="CONFIG_LTO_CLANG_FULL \
                     CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS \
                     CONFIG_MODULE_SIG \
@@ -425,9 +436,9 @@ jobs:
                     CONFIG_DEBUG_INFO \
                     CONFIG_DEFAULT_CUBIC"
           if [ "$VARIANT" = v2 ]; then
-            bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_USER_NS CONFIG_CGROUP_PIDS"
+            bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_USER_NS CONFIG_CGROUP_PIDS CONFIG_POSIX_MQUEUE CONFIG_SYSVIPC"
           else
-            bad_list="$bad_list CONFIG_SYSVIPC CONFIG_CGROUP_PIDS"
+            bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS"
           fi
           for bad in $bad_list; do
             if grep -qx "${bad}=y" out/.config; then
