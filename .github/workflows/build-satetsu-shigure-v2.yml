@@ -131,7 +131,28 @@ jobs:
           set -euo pipefail
           url="${ACK_REPO}/+archive/${ACK_COMMIT}.tar.gz"
           echo "fetching $url"
-          curl -fsSL --retry 3 -o ack.tar.gz "$url"
+          # Gitiles sometimes closes the generated archive early: run 3 got
+          # 62095360 of 191975361 bytes and curl still exited 0, so the
+          # truncated gzip only failed at tar. Validate size and gzip before
+          # extracting, and retry the whole fetch.
+          min_bytes=$((150 * 1024 * 1024))
+          ok=0
+          for attempt in 1 2 3 4 5 6; do
+            rm -f ack.tar.gz
+            if curl -fSL --http1.1 --retry 2 --retry-all-errors \
+                 --connect-timeout 30 --max-time 900 \
+                 -o ack.tar.gz "$url" && gzip -t ack.tar.gz; then
+              size="$(stat -c%s ack.tar.gz)"
+              echo "attempt $attempt: tarball bytes: $size"
+              if [ "$size" -ge "$min_bytes" ]; then ok=1; break; fi
+              echo "attempt $attempt: truncated tarball, retrying"
+            else
+              echo "attempt $attempt: download or gzip check failed, retrying"
+            fi
+            sleep 5
+          done
+          [ "$ok" = 1 ] || {
+            echo "FAIL: could not fetch a complete ACK tarball"; exit 1; }
           echo "tarball bytes: $(stat -c%s ack.tar.gz)"
           mkdir -p "$KSRC"
           tar -xzf ack.tar.gz -C "$KSRC"
