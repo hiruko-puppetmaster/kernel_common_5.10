@@ -29,7 +29,7 @@ Enabled, all verified ABI-neutral against `android/abi_gki_aarch64.xml`:
 | User namespaces | `CONFIG_USER_NS=y` |
 | devtmpfs support | `CONFIG_DEVTMPFS=y` (`DEVTMPFS_MOUNT` stays off: Android init owns `/dev`) |
 | Macvlan | `CONFIG_MACVLAN=y` |
-| IPv6 NAT | `CONFIG_IP6_NF_NAT=y`, `CONFIG_IP6_NF_TARGET_MASQUERADE=y` |
+| IPv6 NAT | `CONFIG_IP6_NF_NAT=y`, `CONFIG_IP6_NF_TARGET_MASQUERADE=y`, `CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y` |
 
 Two Droidspaces checks are deliberately **not** satisfied, because each one moves a struct that `task_struct` reaches and would drift every vendor module CRC:
 
@@ -115,6 +115,7 @@ Not included: UVC, TCM and ACC gadget functions (their `VIDEO_V4L2` / `TARGET_CO
 
 - `CONFIG_NET_SCH_FQ=y`
 - `CONFIG_TCP_CONG_ADVANCED=y`, `CONFIG_TCP_CONG_BBR=y`, `CONFIG_DEFAULT_TCP_CONG="bbr"`
+- `CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y` (iptables `-m addrtype` for NAT rules)
 - `CONFIG_CRYPTO_LZ4=y`
 
 ### ABI guarantees

@@ -14,6 +14,7 @@
 #   devtmpfs               CONFIG_DEVTMPFS          (mount stays off)
 #   macvlan                CONFIG_MACVLAN
 #   IPv6 NAT               CONFIG_IP6_NF_NAT + CONFIG_IP6_NF_TARGET_MASQUERADE
+#                          + CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
 #
 # Deliberately NOT enabled, because each one changes a struct that is
 # reachable from an exported KMI signature and would therefore drift every
@@ -123,6 +124,10 @@ CONFIG_DEFAULT_TCP_CONG="bbr"
 CONFIG_MACVLAN=y
 CONFIG_IP6_NF_NAT=y
 CONFIG_IP6_NF_TARGET_MASQUERADE=y
+# addrtype is what iptables/nft NAT rules use for -m addrtype; the parent
+# NETFILTER_XTABLES and NETFILTER_ADVANCED are already y in gki_defconfig.
+# Standalone match module, no KMI-reachable struct.
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
 
 # --- Crypto ----------------------------------------------------------------
 CONFIG_CRYPTO_LZ4=y
