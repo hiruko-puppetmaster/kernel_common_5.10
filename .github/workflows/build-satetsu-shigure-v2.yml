@@ -12,10 +12,13 @@
 # Dispatch inputs:
 #   variant=v2 (default) - the published baseline, byte-for-byte the same
 #                          config as release satetsu-shigure-v2-2-1.
-#   variant=v3           - v2 plus every container/namespace option
-#                          Droidspaces v7.2.0 needs: PID_NS, IPC_NS + SYSVIPC,
-#                          USER_NS, CGROUP_PIDS, CFS_BANDWIDTH, DEVTMPFS,
-#                          MACVLAN, IP6_NF_NAT + MASQUERADE.
+#   variant=v3           - v2 plus the ABI-neutral container/namespace
+#                          options Droidspaces v7.2.0 asks for: PID_NS,
+#                          IPC_NS + POSIX_MQUEUE, USER_NS, DEVTMPFS, MACVLAN,
+#                          IP6_NF_NAT + MASQUERADE.
+#                          CFS_BANDWIDTH and CGROUP_PIDS are deliberately
+#                          excluded: both resize a struct that task_struct
+#                          reaches, so they would drift every vendor CRC.
 #                          abi/abi_gate.py still has the final say.
 #
 # The source is the pristine AOSP ACK android12-5.10-lts 5.10.274 tarball at
@@ -254,6 +257,9 @@ jobs:
             "arch/arm64/configs/satetsu_shigure_${VARIANT}.fragment"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          # Keep a copy that survives into the artifacts: upload-artifact skips
+          # dotfiles, and this is the only record of what Kconfig resolved.
+          cp out/.config out/config.txt
 
       - name: Assert ABI-critical and ${{ github.event.inputs.variant || 'v2' }} config
         working-directory: ${{ env.KSRC }}
@@ -381,20 +387,30 @@ jobs:
           check 'CONFIG_ZRAM=y'
           check 'CONFIG_ZRAM_WRITEBACK=y'
 
-          # v3: container / namespace features requested for Droidspaces.
+          # v3: the container / namespace features Droidspaces asked for that
+          # are ABI-neutral. CFS_BANDWIDTH and CGROUP_PIDS are deliberately
+          # absent: both resize a struct that task_struct reaches (struct
+          # cfs_rq via sched_entity, struct css_set via CGROUP_SUBSYS_COUNT).
           if [ "$VARIANT" = v3 ]; then
             check 'CONFIG_PID_NS=y'
             check 'CONFIG_IPC_NS=y'
-            check 'CONFIG_SYSVIPC=y'
+            check 'CONFIG_POSIX_MQUEUE=y'
+            check 'CONFIG_POSIX_MQUEUE_SYSCTL=y'
             check 'CONFIG_USER_NS=y'
-            check 'CONFIG_CGROUP_PIDS=y'
-            check 'CONFIG_CFS_BANDWIDTH=y'
             check 'CONFIG_DEVTMPFS=y'
             check 'CONFIG_MACVLAN=y'
             check 'CONFIG_IP6_NF_NAT=y'
             check 'CONFIG_IP6_NF_TARGET_MASQUERADE=y'
             check 'CONFIG_NF_NAT=y'
             check 'CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y'
+            # struct net_device has a netprio_map *priomap member behind this.
+            check 'CONFIG_CGROUP_NET_PRIO=y'
+            # ABI invariants for this variant.
+            for off in CONFIG_SYSVIPC CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
+              grep -qx "# ${off} is not set" out/.config || {
+                echo "FAIL: ${off} must stay off (it moves a KMI-reachable struct)"
+                exit 1; }
+            done
           fi
 
           # Must stay off. v3 deliberately turns three of these on.
@@ -410,6 +426,8 @@ jobs:
                     CONFIG_DEFAULT_CUBIC"
           if [ "$VARIANT" = v2 ]; then
             bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_USER_NS CONFIG_CGROUP_PIDS"
+          else
+            bad_list="$bad_list CONFIG_SYSVIPC CONFIG_CGROUP_PIDS"
           fi
           for bad in $bad_list; do
             if grep -qx "${bad}=y" out/.config; then
@@ -518,12 +536,14 @@ jobs:
         with:
           name: satetsu-shigure-${{ github.event.inputs.variant || 'v2' }}-gki510
           if-no-files-found: error
+          include-hidden-files: true
           path: |
             ${{ github.workspace }}/${{ env.ZIP }}
             ${{ github.workspace }}/${{ env.ZIP }}.sha256
             ${{ env.KSRC }}/out/arch/arm64/boot/Image
             ${{ env.KSRC }}/out/vmlinux.symvers
             ${{ env.KSRC }}/out/.config
+            ${{ env.KSRC }}/out/config.txt
             ${{ env.KSRC }}/out/include/generated/utsrelease.h
             ${{ env.KSRC }}/out/include/generated/compile.h
             ${{ env.KSRC }}/build.log
@@ -567,8 +587,10 @@ jobs:
         with:
           name: failure-diagnostics-${{ github.event.inputs.variant || 'v2' }}
           if-no-files-found: ignore
+          include-hidden-files: true
           path: |
             ${{ env.KSRC }}/out/.config
+            ${{ env.KSRC }}/out/config.txt
             ${{ env.KSRC }}/out/vmlinux.symvers
             ${{ env.KSRC }}/build.log
             ${{ env.KSRC }}/out/include/generated/utsrelease.h

@@ -20,22 +20,31 @@ Everything below is compiled into `Image` as `=y`; there are no new loadable mod
 
 ### Containers and namespaces (new in v3)
 
-Every item Droidspaces v7.2.0 reported missing is enabled:
+Enabled, all verified ABI-neutral against `android/abi_gki_aarch64.xml`:
 
 | Check | Config |
 |---|---|
 | PID namespace | `CONFIG_PID_NS=y` |
-| IPC namespace | `CONFIG_IPC_NS=y` + `CONFIG_SYSVIPC=y` (`SYSVIPC_SYSCTL=y`) |
+| IPC namespace | `CONFIG_IPC_NS=y` + `CONFIG_POSIX_MQUEUE=y` (`POSIX_MQUEUE_SYSCTL=y`) |
+| User namespaces | `CONFIG_USER_NS=y` |
 | devtmpfs support | `CONFIG_DEVTMPFS=y` (`DEVTMPFS_MOUNT` stays off: Android init owns `/dev`) |
 | Macvlan | `CONFIG_MACVLAN=y` |
 | IPv6 NAT | `CONFIG_IP6_NF_NAT=y`, `CONFIG_IP6_NF_TARGET_MASQUERADE=y` |
-| CPU limit | `CONFIG_CFS_BANDWIDTH=y` |
-| Process limit | `CONFIG_CGROUP_PIDS=y` |
-| User namespaces | `CONFIG_USER_NS=y` |
 
-Already present from the GKI baseline: `NAMESPACES`, `UTS_NS`, `NET_NS`, `CGROUPS`, cgroup v2, `CGROUP_DEVICE`, `MEMCG`, `CGROUP_BPF`, `OVERLAY_FS`, `FUSE_FS`, `TUN`, `BRIDGE`, `VETH`, seccomp, `epoll`, `signalfd`, `devpts`, loop, ext4.
+Two Droidspaces checks are deliberately **not** satisfied, because each one moves a struct that `task_struct` reaches and would drift every vendor module CRC:
 
-Two runtime caveats that the kernel cannot fix from the boot image: `--cpus` also needs no `cgroup_disable=cpu` on the bootloader command line, and `--pids-limit` needs no `cgroup_disable=pids`. AnyKernel3 preserves the existing command line.
+| Check | Why it is off |
+|---|---|
+| CPU limit (`--cpus`) | `CONFIG_CFS_BANDWIDTH` adds `runtime_enabled`, `runtime_remaining`, `runtime_expires`, `throttled`, `throttle_count` and `throttled_list` to `struct cfs_rq`. `task_struct` embeds `struct sched_entity` by value and `sched_entity` holds `struct cfs_rq *cfs_rq`; genksyms expands pointer targets recursively, so `task_struct`'s CRC moves and every symbol that reaches it drifts. |
+| Process limit (`--pids-limit`) | `CONFIG_CGROUP_PIDS` grows `CGROUP_SUBSYS_COUNT` from 7 to 8, which resizes `subsys[]` and `e_cset_node[]` in `struct css_set`; `task_struct` holds `struct css_set *cgroups`. |
+
+`CGROUP_NET_PRIO` must also stay **on**: `struct net_device` carries a `netprio_map *priomap` member behind it, so disabling that controller to make room for `pids` would move `net_device` itself and break far more than it fixes.
+
+Three ABI-driven choices: `SYSVIPC` is off because it consumes the `task_struct` KABI slots (`sysvsem`/`sysvshm`); `POSIX_MQUEUE` satisfies `IPC_NS`'s dependency without touching `task_struct`, because `struct user_struct` uses `ANDROID_KABI_USE(1, unsigned long mq_bytes)`, which `android_kabi.h` collapses back to `u64 android_kabi_reserved1` under `__GENKSYMS__`. `DEVTMPFS`, `MACVLAN`, `PID_NS`, `IPC_NS` and `USER_NS` only gate inline helpers and extern declarations, never a struct member.
+
+Already present from the GKI baseline: `NAMESPACES`, `UTS_NS`, `NET_NS`, `CGROUPS`, cgroup v2, `MEMCG`, `CGROUP_BPF` (device access control on this GKI goes through cgroup v2 BPF; `CGROUP_DEVICE` itself is off in the baseline), `BLK_CGROUP`, `CPUSETS`, `CGROUP_SCHED`, `CGROUP_CPUACCT`, `CGROUP_FREEZER`, `CGROUP_NET_PRIO`, `OVERLAY_FS`, `FUSE_FS`, `TUN`, `BRIDGE`, `VETH`, seccomp, `epoll`, `signalfd`, `devpts`, loop, ext4.
+
+Runtime caveat that the kernel cannot fix from the boot image: `--cpus` and `--pids-limit` will stay unsupported on this build. `--net=macvlan` and `--net=nat` are supported. AnyKernel3 preserves the existing command line.
 
 ### Scheduler and timer
 
@@ -111,7 +120,7 @@ Not included: UVC, TCM and ACC gadget functions (their `VIDEO_V4L2` / `TARGET_CO
 - KMI parity: `kmi=7298 crc_ok=7298 crc_mismatch=0 absent=0`
 - Gate run without bypass by `abi/abi_gate.py`
 
-Kept off on purpose: `DEVTMPFS_MOUNT`, `STACKPROTECTOR_PER_TASK` (patch `0001` keeps the global `__stack_chk_guard` the vendor modules import), `TRIM_UNUSED_KSYMS`, `LTO_CLANG_FULL`, `MODULE_SIG`, `TRANSPARENT_HUGEPAGE_ALWAYS`, `DEFAULT_CUBIC`, `WERROR`, `UAPI_HEADER_TEST`, `DEBUG_INFO`.
+Kept off on purpose: `SYSVIPC` (task_struct KABI slots), `CFS_BANDWIDTH` (moves `struct cfs_rq`), `CGROUP_PIDS` (moves `struct css_set`), `DEVTMPFS_MOUNT`, `STACKPROTECTOR_PER_TASK` (patch `0001` keeps the global `__stack_chk_guard` the vendor modules import), `TRIM_UNUSED_KSYMS`, `LTO_CLANG_FULL`, `MODULE_SIG`, `TRANSPARENT_HUGEPAGE_ALWAYS`, `DEFAULT_CUBIC`, `WERROR`, `UAPI_HEADER_TEST`, `DEBUG_INFO`.
 
 Because `CONFIG_SCHED_DEBUG` is off (GKI default), the `sched_latency_ns`-style CFS sysctls do not exist; the optional tune script skips them.
 

@@ -2,28 +2,54 @@
 # satetsu_shigure_v3.fragment - Infinix Hot 50 4G (X6882 / MT6789)
 # Base: pristine AOSP ACK android12-5.10-lts 5.10.274, pinned by the workflow.
 #
-# v3 = v2 + every container/namespace feature Droidspaces v7.2.0 reports
-# missing. v2 deliberately kept these off ("X6882 spec"); v3 turns them on
-# at the user's explicit request.
+# v3 = v2 + the container/namespace features Droidspaces v7.2.0 reports
+# missing that can be enabled without moving a single genksyms CRC. v2
+# deliberately kept these off ("X6882 spec"); v3 turns them on at the user's
+# explicit request.
 #
 #   PID namespace          CONFIG_PID_NS            (gki_defconfig sets it off)
-#   IPC namespace          CONFIG_IPC_NS + CONFIG_SYSVIPC
+#   IPC namespace          CONFIG_IPC_NS + CONFIG_POSIX_MQUEUE
+#   user namespaces        CONFIG_USER_NS
 #   devtmpfs               CONFIG_DEVTMPFS          (mount stays off)
 #   macvlan                CONFIG_MACVLAN
 #   IPv6 NAT               CONFIG_IP6_NF_NAT + CONFIG_IP6_NF_TARGET_MASQUERADE
-#   CPU limit              CONFIG_CFS_BANDWIDTH
-#   Process limit          CONFIG_CGROUP_PIDS
-#   user namespaces        CONFIG_USER_NS
+#
+# Deliberately NOT enabled, because each one changes a struct that is
+# reachable from an exported KMI signature and would therefore drift every
+# vendor module CRC:
+#
+#   CONFIG_CFS_BANDWIDTH   adds runtime_enabled/runtime_remaining/
+#                          runtime_expires/throttled/throttle_count/
+#                          throttled_list to struct cfs_rq. task_struct embeds
+#                          struct sched_entity by value and sched_entity holds
+#                          struct cfs_rq *cfs_rq, so task_struct's CRC moves.
+#   CONFIG_CGROUP_PIDS     grows CGROUP_SUBSYS_COUNT 7 -> 8, which resizes
+#                          subsys[] and e_cset_node[] in struct css_set;
+#                          task_struct holds struct css_set *cgroups.
+#   CONFIG_CGROUP_NET_PRIO must stay ON: struct net_device carries a
+#                          netprio_map *priomap member behind it, so turning
+#                          the controller off would move net_device itself.
+#   CONFIG_SYSVIPC         consumes the KABI slots in struct task_struct
+#                          (sysvsem/sysvshm).
 #
 # ABI notes (checked against android/abi_gki_aarch64.xml before enabling):
-#   - struct user_namespace, struct pid_namespace, struct cred and
-#     struct ipc_namespace are defined unconditionally in the headers, so
-#     these options do not change any exported type. struct ipc_namespace
-#     has no CONFIG_SYSVIPC-gated members.
-#   - CONFIG_NF_NAT is already selected by CONFIG_IP_NF_NAT=y, so the
-#     struct nf_conn layout does not move.
-#   - CFS_BANDWIDTH adds fields to struct cfs_rq / struct task_group only,
-#     neither of which appears in a KMI signature.
+#   - genksyms expands pointer targets recursively (verified with the real
+#     tool), so "it is only a pointer" is not a defence. Every option here
+#     was checked for struct members, not just for function declarations.
+#   - struct pid_namespace, struct ipc_namespace and struct user_namespace
+#     are fully defined unconditionally; CONFIG_PID_NS / CONFIG_IPC_NS /
+#     CONFIG_USER_NS only gate inline helpers and extern declarations.
+#   - POSIX_MQUEUE is safe because struct user_struct uses
+#     ANDROID_KABI_USE(1, unsigned long mq_bytes): android_kabi.h expands
+#     that back to "u64 android_kabi_reserved1" under __GENKSYMS__, so the
+#     CRC is identical, and the real layout is unchanged too (same slot).
+#     struct ipc_namespace carries its mq_* members unconditionally.
+#   - CONFIG_DEVTMPFS only gates the devtmpfs_mount() declaration in
+#     device.h; struct device does not change.
+#   - CONFIG_MACVLAN only adds struct macvlan_dev and inline helpers.
+#   - CONFIG_NF_NAT_MASQUERADE is already selected by
+#     CONFIG_IP_NF_TARGET_MASQUERADE=y, so struct nf_conn_nat (masq_index)
+#     does not move when the IPv6 masquerade target is added.
 # abi/abi_gate.py still decides: if any CRC drifts, the build must not ship.
 #
 # RULE: only settings that cannot change a genksyms CRC belong here.
@@ -54,10 +80,22 @@ CONFIG_PID_NS=y
 CONFIG_NET_NS=y
 CONFIG_IPC_NS=y
 CONFIG_USER_NS=y
-CONFIG_SYSVIPC=y
-CONFIG_SYSVIPC_SYSCTL=y
-CONFIG_CGROUP_PIDS=y
-CONFIG_CFS_BANDWIDTH=y
+# IPC_NS needs SYSVIPC or POSIX_MQUEUE. SYSVIPC consumes the KABI slots in
+# struct task_struct (sysvsem/sysvshm), which moves task_struct's CRC and
+# every symbol that reaches it. POSIX message queues satisfy the dependency
+# without touching task_struct (struct user_struct uses ANDROID_KABI_USE).
+# CONFIG_SYSVIPC is not set
+CONFIG_POSIX_MQUEUE=y
+CONFIG_POSIX_MQUEUE_SYSCTL=y
+# Both of these resize a struct that task_struct reaches: struct cfs_rq via
+# sched_entity, and struct css_set via the CGROUP_SUBSYS_COUNT arrays. They
+# are the two Droidspaces checks this kernel cannot satisfy without breaking
+# the vendor ABI. See the header comment.
+# CONFIG_CFS_BANDWIDTH is not set
+# CONFIG_CGROUP_PIDS is not set
+# net_prio has to stay enabled: struct net_device carries a priomap pointer
+# behind it, so disabling the controller would move net_device itself.
+CONFIG_CGROUP_NET_PRIO=y
 # Android's init owns /dev; Droidspaces only needs the filesystem type.
 CONFIG_DEVTMPFS=y
 # CONFIG_DEVTMPFS_MOUNT is not set
