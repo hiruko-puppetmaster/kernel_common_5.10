@@ -389,9 +389,15 @@ jobs:
           check 'CONFIG_SQUASHFS_ZSTD=y'
           check 'CONFIG_SQUASHFS_XATTR=y'
           check 'CONFIG_SQUASHFS_FILE_DIRECT=y'
-          check 'CONFIG_ZSMALLOC=y'
-          check 'CONFIG_ZRAM=y'
-          check 'CONFIG_ZRAM_WRITEBACK=y'
+          # Recovery-safety: PBRP's modules.load.recovery insmods
+          # zsmalloc.ko/zram.ko/lzo.ko, and first-stage init treats the first
+          # failure as fatal ("Failed to load kernel modules"), so a built-in
+          # copy bootloops recovery (duplicate zs_* exports; -EEXIST from
+          # zram-control / lzo-generic). See the fragment comment.
+          check '# CONFIG_ZSMALLOC is not set'
+          check '# CONFIG_CRYPTO_LZO is not set'
+          ! grep -qx 'CONFIG_ZRAM=y' out/.config
+          ! grep -qx 'CONFIG_ZRAM_WRITEBACK=y' out/.config
 
           # v3: the container / namespace features Droidspaces asked for.
           # SYSVIPC and POSIX_MQUEUE are only enabled together with

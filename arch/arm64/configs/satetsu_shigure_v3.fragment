@@ -239,7 +239,26 @@ CONFIG_SQUASHFS_ZSTD=y
 CONFIG_SQUASHFS_XATTR=y
 CONFIG_SQUASHFS_FILE_DIRECT=y
 
-# --- zram ------------------------------------------------------------------
-CONFIG_ZSMALLOC=y
-CONFIG_ZRAM=y
-CONFIG_ZRAM_WRITEBACK=y
+# --- zram / zsmalloc -------------------------------------------------------
+# DELIBERATELY NOT BUILT IN. This is a recovery-correctness requirement, not
+# an ABI one. The PBRP recovery ramdisk in vendor_boot (fragment 1) hard-loads
+# zsmalloc.ko, zram.ko, lzo.ko and lzo-rle.ko through modules.load.recovery,
+# and Android 12 first-stage init runs that list with strict=true: the first
+# failed insmod is fatal ("Failed to load kernel modules"), before the clk /
+# mmc / ufs modules further down the list are reached. Built in, they collide
+# with the ramdisk copies:
+#   zsmalloc.ko  exports the same zs_* symbols as vmlinux (EXPORT_SYMBOL_GPL),
+#                so complete_formation() / verify_exported_symbols() return
+#                -ENOEXEC ("exports duplicate symbol zs_create_pool")
+#   zram.ko      class_register("zram-control") returns -EEXIST
+#   lzo.ko       crypto_register_alg("lzo-generic") returns -EEXIST
+# Stock 5.10.226, GrayRavens 5.10.272 and v1 all leave these to the vendor
+# modules in vendor_dlkm, which still provide zram at runtime. abi_gate.py was
+# re-run with the ten zs_* exports removed: required=1395 crc_ok=1395, KMI
+# 7298/7298. CONFIG_LZO_COMPRESS/-DECOMPRESS stay =y via F2FS/SquashFS, so
+# lzo1x_1_compress, lzo1x_decompress_safe and lzorle1x_1_compress remain
+# exported with unchanged CRCs. CRYPTO_LZO follows ZRAM off (nothing else
+# selects it); do not re-enable it without fixing the recovery ramdisk.
+# CONFIG_ZSMALLOC is not set
+# CONFIG_ZRAM is not set
+# CONFIG_CRYPTO_LZO is not set

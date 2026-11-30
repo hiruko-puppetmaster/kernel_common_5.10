@@ -108,7 +108,7 @@ Not included: UVC, TCM and ACC gadget functions (their `VIDEO_V4L2` / `TARGET_CO
 
 ### Memory / swap
 
-- `CONFIG_ZSMALLOC=y`, `CONFIG_ZRAM=y`, `CONFIG_ZRAM_WRITEBACK=y`
+- zram / zsmalloc are **not built in**: the vendor modules in `vendor_dlkm` provide them exactly as on stock 5.10.226. Building them in makes PBRP's `modules.load.recovery` insmods fail (duplicate `zs_*` exports; `-EEXIST` from `zram-control` and `lzo-generic`), and Android 12 first-stage init treats the first failure as fatal, which bootloops recovery.
 - `CONFIG_TRANSPARENT_HUGEPAGE=y` with `TRANSPARENT_HUGEPAGE_MADVISE` (always-on is off, GKI invariant)
 
 ### Networking and crypto
