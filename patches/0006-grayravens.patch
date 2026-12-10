@@ -1,0 +1,1875 @@
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index dcecc9f6e33f78de53cf18655624b27d2abe76c4..72e6e09ae5c1d41d59a941231e79426289c1fdb1 100644
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -235,4 +235,6 @@ source "drivers/interconnect/Kconfig"
+ source "drivers/counter/Kconfig"
+ 
+ source "drivers/most/Kconfig"
++
++source "drivers/grayravens/Kconfig"
+ endmenu
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 5762280377186c47739ed9da226022b061658895..1876d6e3dcb20318ce7e180f61cc0572dc12be29 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -149,6 +149,7 @@ obj-$(CONFIG_VHOST_IOTLB)	+= vhost/
+ obj-$(CONFIG_VHOST)		+= vhost/
+ obj-$(CONFIG_VLYNQ)		+= vlynq/
+ obj-$(CONFIG_GREYBUS)		+= greybus/
++obj-$(CONFIG_GRAYRAVENS_PERF)	+= grayravens/
+ obj-$(CONFIG_STAGING)		+= staging/
+ obj-y				+= platform/
+ 
+diff --git a/drivers/grayravens/Kconfig b/drivers/grayravens/Kconfig
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea2d287261bc55b7f0c2fae7f7414cd31028e637
+--- /dev/null
++++ b/drivers/grayravens/Kconfig
+@@ -0,0 +1,159 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++menuconfig GRAYRAVENS_PERF
++	bool "GrayRavens performance helpers"
++	depends on CPU_FREQ
++	default y
++	help
++	  Small frequency and reclaim helpers implemented as freq_qos requests
++	  rather than as a cpufreq governor.  The governor keeps its own
++	  decision making and merely sees one more QoS client, so no scheduler
++	  or thermal hot path is touched and no vendor ABI changes.
++
++	  Each helper can be switched off at runtime from
++	  /sys/kernel/grayravens/.
++
++	  If unsure, say Y.
++
++if GRAYRAVENS_PERF
++
++config GRAYRAVENS_BOOT_BOOST
++	bool "Boost CPU frequency for a short while after boot"
++	default y
++	help
++	  Raise the frequency floor to the policy maximum shortly after boot,
++	  hold it, then release.  Helps the cold start of the launcher and the
++	  first app launch after a reboot.
++
++config GRAYRAVENS_TOUCH_BOOST
++	bool "Boost CPU frequency on touch input"
++	depends on INPUT
++	default y
++	help
++	  Raise the frequency floor while the touchscreen reports a new
++	  contact, so the first frame after a tap is not computed at the
++	  minimum frequency.  The floor is released by a delayed work item, so
++	  a continuous drag keeps it raised without any extra work.
++
++config GRAYRAVENS_RECLAIM_TUNE
++	bool "Reclaim tuning (kswapd affinity, swappiness)"
++	depends on SWAP
++	default y
++	help
++	  Keep kswapd0 on a prime core so reclaim does not queue behind little
++	  core scheduling, and lower vm.swappiness to 30.
++
++config GRAYRAVENS_SCREEN_CLAMP
++	bool "Cap CPU frequency while the screen is off"
++	depends on DRM && KPROBES
++	default y
++	help
++	  Hook the connector DPMS commit and, while the display is blanked, cap
++	  every policy at a fraction of its maximum frequency.  The cap is a
++	  freq_qos maximum request, so it can only lower a frequency the
++	  governor already picked.  The trigger is edge-driven through the DRM
++	  commit path, so nothing polls and nothing runs while the screen state
++	  is steady.
++
++	  Runtime switches are in /sys/kernel/grayravens/screen/.
++
++config GRAYRAVENS_SCREEN_PCT
++	int "Screen-off ceiling (percent of policy maximum)"
++	depends on GRAYRAVENS_SCREEN_CLAMP
++	default 30
++	range 5 100
++
++config GRAYRAVENS_AUDIO_RT
++	bool "Raise the priority of audio threads"
++	depends on KPROBES && CPU_IDLE
++	default y
++	help
++	  Watch the scheduler's thread-rename point for the audio mixer threads
++	  and lift each one, once, to a fixed SCHED_FIFO priority, plus request a
++	  short CPU wake-up latency so the cluster does not stay in a deep idle
++	  state between audio periods.  Threads that are already real-time are
++	  skipped, so this can never demote a thread the vendor stack boosted.
++
++	  Runtime switches are in /sys/kernel/grayravens/audio/.
++
++config GRAYRAVENS_AUDIO_PRIO
++	int "Audio thread SCHED_FIFO priority"
++	depends on GRAYRAVENS_AUDIO_RT
++	default 2
++	range 1 20
++
++config GRAYRAVENS_AUDIO_LATENCY_US
++	int "CPU wake-up latency request while enabled (us)"
++	depends on GRAYRAVENS_AUDIO_RT
++	default 100
++	range 0 1000
++	help
++	  A system-wide PM QoS latency request.  Lower values keep CPUs out of
++	  deep idle states, which cuts audio wake-up jitter at a battery cost.
++	  Set to 0 to only change thread priorities.
++
++config GRAYRAVENS_BOOST_PCT
++	int "Touch boost floor (percent of policy maximum)"
++	default 100
++	range 10 100
++	help
++	  How far the touch boost raises the frequency floor, as a percentage
++	  of each policy's maximum frequency.  Adjustable at runtime through
++	  /sys/kernel/grayravens/boost_pct.
++
++config GRAYRAVENS_BOOT_DELAY_MS
++	int "Boot boost delay (ms)"
++	default 10000
++	help
++	  Delay between late init and the start of the boot boost.
++
++config GRAYRAVENS_BOOT_HOLD_MS
++	int "Boot boost hold time (ms)"
++	default 10000
++
++config GRAYRAVENS_TOUCH_HOLD_MS
++	int "Touch boost hold time (ms)"
++	default 120
++	help
++	  How long the touch boost floor stays in place after the last input
++	  event.  Each new event pushes it back, so a swipe holds it for its
++	  whole duration.
++
++config GRAYRAVENS_CPUSET
++	bool "Partition the cpusets from real CPU capacities"
++	depends on CPUSETS
++	default y
++	help
++	  Reserve the highest-capacity core for top-app and keep foreground off
++	  it, put the display, surfaceflinger, audio and camera-daemon groups
++	  on every core, and confine background groups to the little cluster.
++	  The partition is derived from arch_scale_cpu_capacity(), so it needs
++	  no per-SoC table.
++
++	  It is re-asserted a bounded number of times after boot because the
++	  vendor rc files write these same files, which would otherwise undo
++	  the partition.  The number of passes and the interval are runtime
++	  writable in /sys/kernel/grayravens/cpuset/, and `apply` re-runs one
++	  pass on demand.
++
++	  A device without /dev/cpuset is left untouched.
++
++config GRAYRAVENS_IOPRIO
++	bool "Foreground I/O priority boost"
++	default y
++	help
++	  Raise the io priority of a process group named from userspace, so a
++	  game's reads are served before background work.  BFQ and mq-deadline
++	  both honour ioprio in this tree.  The group is put back on its
++	  nice-derived best-effort level on release.
++
++config GRAYRAVENS_UCLAMP
++	bool "Foreground uclamp floor"
++	depends on UCLAMP_TASK
++	default y
++	help
++	  Raise the uclamp_min of a task named from userspace for a short
++	  hold window, then drop it.  Same effect as a wake-path boost with
++	  no code on the wake path.
++
++endif # GRAYRAVENS_PERF
+diff --git a/drivers/grayravens/Makefile b/drivers/grayravens/Makefile
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c5530fd22aa1a15d9dba44d444f92ff0c30b015
+--- /dev/null
++++ b/drivers/grayravens/Makefile
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_GRAYRAVENS_PERF)	+= gr_perf.o
++obj-$(CONFIG_GRAYRAVENS_AUDIO_RT)	+= gr_audio.o
++obj-$(CONFIG_GRAYRAVENS_SCREEN_CLAMP)	+= gr_screen.o
++obj-$(CONFIG_GRAYRAVENS_UCLAMP)	+= gr_uclamp.o
++obj-$(CONFIG_GRAYRAVENS_CPUSET)	+= gr_cpuset.o
++obj-$(CONFIG_GRAYRAVENS_IOPRIO)	+= gr_ioprio.o
+diff --git a/drivers/grayravens/gr_audio.c b/drivers/grayravens/gr_audio.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..487a2962d81f17f2fd4c6d78e01410564e5c9e0b
+--- /dev/null
++++ b/drivers/grayravens/gr_audio.c
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens audio thread priority.
++ *
++ * Audio dropouts usually come from a mixer thread losing its wake-up to other
++ * runnable work on the same CPU.  This watches the scheduler's thread-rename
++ * point for the known audio threads and, the first time one appears, lifts it
++ * to a fixed SCHED_FIFO priority and requests a short CPU wake-up latency.
++ *
++ * The policy change runs from a work item, never from the probe itself:
++ * sched_setscheduler_nocheck() takes runqueue locks and must not be called
++ * with the probe's preemption disabled.  Threads that are already real-time
++ * are left alone, so this can only ever lift a normal thread, never demote an
++ * audio thread the vendor stack already boosted.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <linux/kernel.h>
++#include <linux/kobject.h>
++#include <linux/kprobes.h>
++#include <linux/pm_qos.h>
++#include <linux/ptrace.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <uapi/linux/sched/types.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#include "grayravens.h"
++
++/* Matched as prefixes, because the real names carry a suffix (AudioOut_2D). */
++static const char * const gr_audio_names[] = {
++	"audioserver",
++	"AudioOut",
++	"AudioIn",
++	"FastMixer",
++	"FastCapture",
++	"AudioTrack",
++	"AudioFlinger",
++};
++
++static bool gr_audio_rt = true;
++static unsigned int gr_audio_prio = CONFIG_GRAYRAVENS_AUDIO_PRIO;
++static unsigned int gr_audio_latency_us = CONFIG_GRAYRAVENS_AUDIO_LATENCY_US;
++
++static DEFINE_SPINLOCK(gr_audio_lock);
++static struct task_struct *gr_audio_pending;
++static struct work_struct gr_audio_work;
++static struct pm_qos_request gr_audio_latency;
++static struct kobject *gr_audio_kobj;
++static bool gr_audio_probing;
++
++static bool gr_audio_match(const char *comm)
++{
++	size_t len;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(gr_audio_names); i++) {
++		len = strlen(gr_audio_names[i]);
++		if (!strncmp(comm, gr_audio_names[i], len))
++			return true;
++	}
++
++	return false;
++}
++
++static bool gr_audio_is_rt(struct task_struct *task)
++{
++	return task->policy == SCHED_FIFO || task->policy == SCHED_RR;
++}
++
++static void gr_audio_apply(struct work_struct *work)
++{
++	struct sched_param param = { .sched_priority = gr_audio_prio };
++	struct task_struct *task;
++	unsigned long flags;
++
++	spin_lock_irqsave(&gr_audio_lock, flags);
++	task = gr_audio_pending;
++	gr_audio_pending = NULL;
++	spin_unlock_irqrestore(&gr_audio_lock, flags);
++
++	if (!task)
++		return;
++
++	if (!gr_audio_is_rt(task))
++		sched_setscheduler_nocheck(task, SCHED_FIFO, &param);
++
++	put_task_struct(task);
++}
++
++static int gr_audio_probe(struct kprobe *kp, struct pt_regs *regs)
++{
++	struct task_struct *task;
++	const char *comm;
++	unsigned long flags;
++
++	if (!READ_ONCE(gr_audio_rt))
++		return 0;
++
++	task = (struct task_struct *)regs_get_kernel_argument(regs, 0);
++	comm = (const char *)regs_get_kernel_argument(regs, 1);
++
++	if (!task || !comm || (task->flags & PF_KTHREAD))
++		return 0;
++
++	if (!gr_audio_match(comm))
++		return 0;
++
++	spin_lock_irqsave(&gr_audio_lock, flags);
++	if (!gr_audio_pending) {
++		get_task_struct(task);
++		gr_audio_pending = task;
++		schedule_work(&gr_audio_work);
++	}
++	spin_unlock_irqrestore(&gr_audio_lock, flags);
++
++	return 0;
++}
++
++static struct kprobe gr_audio_kp = {
++	.symbol_name	= "__set_task_comm",
++	.pre_handler	= gr_audio_probe,
++};
++
++static void gr_audio_latency_update(bool enabled)
++{
++	if (!gr_audio_probing)
++		return;
++
++	cpu_latency_qos_update_request(&gr_audio_latency,
++			enabled ? (s32)gr_audio_latency_us : PM_QOS_DEFAULT_VALUE);
++}
++
++static ssize_t enable_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	return sprintf(buf, "%u\n", gr_audio_rt ? 1 : 0);
++}
++
++static ssize_t enable_store(struct kobject *kobj, struct kobj_attribute *attr,
++			    const char *buf, size_t count)
++{
++	bool value;
++
++	if (kstrtobool(buf, &value))
++		return -EINVAL;
++
++	gr_audio_rt = value;
++	gr_audio_latency_update(value);
++
++	return count;
++}
++
++static ssize_t priority_show(struct kobject *kobj, struct kobj_attribute *attr,
++			     char *buf)
++{
++	return sprintf(buf, "%u\n", gr_audio_prio);
++}
++
++static ssize_t priority_store(struct kobject *kobj, struct kobj_attribute *attr,
++			      const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || !value || value > 20)
++		return -EINVAL;
++
++	gr_audio_prio = value;
++
++	return count;
++}
++
++static ssize_t latency_us_show(struct kobject *kobj,
++			       struct kobj_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", gr_audio_latency_us);
++}
++
++static ssize_t latency_us_store(struct kobject *kobj,
++				struct kobj_attribute *attr, const char *buf,
++				size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value > 1000)
++		return -EINVAL;
++
++	gr_audio_latency_us = value;
++	gr_audio_latency_update(gr_audio_rt);
++
++	return count;
++}
++
++static struct kobj_attribute enable_attr =
++	__ATTR(enable, 0644, enable_show, enable_store);
++static struct kobj_attribute priority_attr =
++	__ATTR(priority, 0644, priority_show, priority_store);
++static struct kobj_attribute latency_us_attr =
++	__ATTR(latency_us, 0644, latency_us_show, latency_us_store);
++
++static struct attribute *gr_audio_attrs[] = {
++	&enable_attr.attr,
++	&priority_attr.attr,
++	&latency_us_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_audio_attr_group = {
++	.attrs = gr_audio_attrs,
++};
++
++static int __init gr_audio_init(void)
++{
++	int ret;
++
++	if (!gr_kobj)
++		return -ENODEV;
++
++	gr_audio_kobj = kobject_create_and_add("audio", gr_kobj);
++	if (!gr_audio_kobj)
++		return -ENOMEM;
++
++	if (sysfs_create_group(gr_audio_kobj, &gr_audio_attr_group))
++		return -ENOMEM;
++
++	INIT_WORK(&gr_audio_work, gr_audio_apply);
++	cpu_latency_qos_add_request(&gr_audio_latency, PM_QOS_DEFAULT_VALUE);
++
++	ret = register_kprobe(&gr_audio_kp);
++	if (ret) {
++		pr_warn("audio: cannot probe __set_task_comm: %d\n", ret);
++	} else {
++		gr_audio_probing = true;
++		if (gr_audio_rt)
++			gr_audio_latency_update(true);
++	}
++
++	return 0;
++}
++late_initcall(gr_audio_init);
+diff --git a/drivers/grayravens/gr_cpuset.c b/drivers/grayravens/gr_cpuset.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..4633d5b312f8844632b077902ee87599b66ec1f4
+--- /dev/null
++++ b/drivers/grayravens/gr_cpuset.c
+@@ -0,0 +1,311 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens cpuset partition.
++ *
++ * Android's init writes /dev/cpuset/<group>/cpus from rc files, and a vendor
++ * rc is free to concentrate every group on the little cluster or leave the
++ * prime core in foreground.  Partition the groups from the real CPU
++ * capacities once, then re-assert a bounded number of times so an init write
++ * cannot undo it after the fact.
++ *
++ * Operates through filp_open() on the cpuset files, so unlike a cgroup hook
++ * it cannot disturb any cgroup internal state and it degrades to a no-op on a
++ * device without /dev/cpuset.
++ *
++ * Reimplemented from the behaviour of SuiKernel's airani_iofifteen_cpuset
++ * (Kanagawa Yamada, GPL-3.0-only), which cannot be linked into a GPL-2.0-only
++ * kernel.  No code is taken from it.  The delivery is a plain timer rather
++ * than that tree's system-wide vfs_write kprobe.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <linux/cpumask.h>
++#include <linux/fs.h>
++#include <linux/kernel.h>
++#include <linux/kobject.h>
++#include <linux/sched/topology.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#include "grayravens.h"
++
++enum gr_pool {
++	GR_ALL,
++	GR_NO_PRIME,
++	GR_LITTLE,
++};
++
++/*
++ * Groups AOSP ships.  Vendor-specific ones (foreground_window, oiface_*) are
++ * deliberately absent: a path that does not exist simply fails to open.
++ */
++static const struct {
++	const char *path;
++	enum gr_pool pool;
++} gr_targets[] = {
++	{ "/dev/cpuset/top-app/cpus",		GR_ALL },
++	{ "/dev/cpuset/display/cpus",		GR_ALL },
++	{ "/dev/cpuset/sf/cpus",		GR_ALL },
++	{ "/dev/cpuset/audio-app/cpus",		GR_ALL },
++	{ "/dev/cpuset/camera-daemon/cpus",	GR_ALL },
++	{ "/dev/cpuset/foreground/cpus",	GR_NO_PRIME },
++	{ "/dev/cpuset/background/cpus",	GR_LITTLE },
++	{ "/dev/cpuset/system-background/cpus",	GR_LITTLE },
++	{ "/dev/cpuset/restricted/cpus",	GR_LITTLE },
++	{ "/dev/cpuset/camera-background/cpus",	GR_LITTLE },
++};
++
++static bool gr_cpuset_enabled = true;
++static unsigned int gr_cpuset_passes_left;
++static unsigned int gr_cpuset_pass_total = 12;
++static unsigned int gr_cpuset_interval_ms = 5000;
++
++static struct cpumask gr_all, gr_no_prime, gr_little;
++static struct delayed_work gr_cpuset_work;
++static struct kobject *gr_cpuset_kobj;
++
++static void gr_cpuset_build_masks(void)
++{
++	unsigned long max = 0, min = ULONG_MAX;
++	int cpu;
++
++	for_each_possible_cpu(cpu) {
++		unsigned long cap = arch_scale_cpu_capacity(cpu);
++
++		if (cap > max)
++			max = cap;
++		if (cap < min)
++			min = cap;
++	}
++
++	cpumask_clear(&gr_all);
++	cpumask_clear(&gr_no_prime);
++	cpumask_clear(&gr_little);
++
++	for_each_possible_cpu(cpu) {
++		unsigned long cap = arch_scale_cpu_capacity(cpu);
++
++		cpumask_set_cpu(cpu, &gr_all);
++
++		if (cap == min)
++			cpumask_set_cpu(cpu, &gr_little);
++
++		/* Everything but the highest-capacity core. */
++		if (cap < max || max == min)
++			cpumask_set_cpu(cpu, &gr_no_prime);
++	}
++}
++
++static const struct cpumask *gr_cpuset_pool(enum gr_pool pool)
++{
++	switch (pool) {
++	case GR_NO_PRIME:
++		return &gr_no_prime;
++	case GR_LITTLE:
++		return &gr_little;
++	default:
++		return &gr_all;
++	}
++}
++
++static int gr_cpuset_write(const char *path, const struct cpumask *mask)
++{
++	char buf[64];
++	struct file *f;
++	loff_t pos = 0;
++	int len;
++
++	len = snprintf(buf, sizeof(buf), "%*pbl\n", cpumask_pr_args(mask));
++
++	f = filp_open(path, O_WRONLY, 0);
++	if (IS_ERR(f))
++		return PTR_ERR(f);
++
++	len = kernel_write(f, buf, len, &pos);
++	filp_close(f, NULL);
++
++	return len < 0 ? len : 0;
++}
++
++static void gr_cpuset_apply_one(void)
++{
++	int i, ret, applied = 0;
++
++	gr_cpuset_build_masks();
++
++	for (i = 0; i < ARRAY_SIZE(gr_targets); i++) {
++		ret = gr_cpuset_write(gr_targets[i].path,
++				      gr_cpuset_pool(gr_targets[i].pool));
++		if (!ret)
++			applied++;
++	}
++
++	pr_debug("cpuset: applied %d/%zu (all=%*pbl no-prime=%*pbl little=%*pbl)\n",
++		 applied, ARRAY_SIZE(gr_targets),
++		 cpumask_pr_args(&gr_all), cpumask_pr_args(&gr_no_prime),
++		 cpumask_pr_args(&gr_little));
++}
++
++static void gr_cpuset_work_fn(struct work_struct *work)
++{
++	if (READ_ONCE(gr_cpuset_enabled))
++		gr_cpuset_apply_one();
++
++	if (gr_cpuset_passes_left)
++		gr_cpuset_passes_left--;
++
++	if (gr_cpuset_passes_left && READ_ONCE(gr_cpuset_enabled))
++		schedule_delayed_work(&gr_cpuset_work,
++			msecs_to_jiffies(gr_cpuset_interval_ms));
++}
++
++/* ------------------------------------------------------------------ */
++/* Sysfs                                                              */
++/* ------------------------------------------------------------------ */
++
++static ssize_t enable_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	return sprintf(buf, "%u\n", gr_cpuset_enabled ? 1 : 0);
++}
++
++static ssize_t enable_store(struct kobject *kobj, struct kobj_attribute *attr,
++			    const char *buf, size_t count)
++{
++	bool value;
++
++	if (kstrtobool(buf, &value))
++		return -EINVAL;
++
++	gr_cpuset_enabled = value;
++	if (!value)
++		gr_cpuset_passes_left = 0;
++
++	return count;
++}
++
++static ssize_t apply_store(struct kobject *kobj, struct kobj_attribute *attr,
++			   const char *buf, size_t count)
++{
++	gr_cpuset_apply_one();
++
++	return count;
++}
++
++static ssize_t interval_ms_show(struct kobject *kobj,
++				struct kobj_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", gr_cpuset_interval_ms);
++}
++
++static ssize_t interval_ms_store(struct kobject *kobj,
++				 struct kobj_attribute *attr,
++				 const char *buf, size_t count)
++{
++	unsigned int value;
++
++	/* Below 1 s this starts competing with the work it is adjusting. */
++	if (kstrtouint(buf, 0, &value) || value < 1000)
++		return -EINVAL;
++
++	gr_cpuset_interval_ms = value;
++
++	return count;
++}
++
++static ssize_t passes_left_show(struct kobject *kobj,
++				struct kobj_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", gr_cpuset_passes_left);
++}
++
++static ssize_t passes_store(struct kobject *kobj, struct kobj_attribute *attr,
++			    const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value > 720)
++		return -EINVAL;
++
++	gr_cpuset_pass_total = value;
++	gr_cpuset_passes_left = value;
++
++	if (value) {
++		gr_cpuset_enabled = true;
++		schedule_delayed_work(&gr_cpuset_work,
++			msecs_to_jiffies(gr_cpuset_interval_ms));
++	} else {
++		cancel_delayed_work_sync(&gr_cpuset_work);
++	}
++
++	return count;
++}
++
++/* What the partition resolved to on this hardware. */
++static ssize_t topology_show(struct kobject *kobj, struct kobj_attribute *attr,
++			     char *buf)
++{
++	gr_cpuset_build_masks();
++
++	return sprintf(buf, "all=%*pbl\nno_prime=%*pbl\nlittle=%*pbl\n",
++		       cpumask_pr_args(&gr_all), cpumask_pr_args(&gr_no_prime),
++		       cpumask_pr_args(&gr_little));
++}
++
++static struct kobj_attribute enable_attr =
++	__ATTR_RW(enable);
++static struct kobj_attribute apply_attr =
++	__ATTR(apply, 0200, NULL, apply_store);
++static struct kobj_attribute interval_ms_attr =
++	__ATTR_RW(interval_ms);
++static struct kobj_attribute passes_left_attr =
++	__ATTR_RO(passes_left);
++static struct kobj_attribute passes_attr =
++	__ATTR(passes, 0200, NULL, passes_store);
++static struct kobj_attribute topology_attr =
++	__ATTR_RO(topology);
++
++static struct attribute *gr_cpuset_attrs[] = {
++	&enable_attr.attr,
++	&apply_attr.attr,
++	&interval_ms_attr.attr,
++	&passes_left_attr.attr,
++	&passes_attr.attr,
++	&topology_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_cpuset_attr_group = {
++	.attrs = gr_cpuset_attrs,
++};
++
++static int __init gr_cpuset_init(void)
++{
++	if (!gr_kobj)
++		return -ENODEV;
++
++	gr_cpuset_kobj = kobject_create_and_add("cpuset", gr_kobj);
++	if (!gr_cpuset_kobj)
++		return -ENOMEM;
++
++	if (sysfs_create_group(gr_cpuset_kobj, &gr_cpuset_attr_group))
++		return -ENOMEM;
++
++	INIT_DELAYED_WORK(&gr_cpuset_work, gr_cpuset_work_fn);
++
++	/*
++	 * /dev/cpuset is mounted by init, long after this runs, so the first
++	 * passes exist to catch the mount and overwrite whatever init wrote.
++	 */
++	gr_cpuset_passes_left = gr_cpuset_pass_total;
++	schedule_delayed_work(&gr_cpuset_work,
++			      msecs_to_jiffies(gr_cpuset_interval_ms));
++
++	pr_info("cpuset: partition armed, %u passes every %u ms\n",
++		gr_cpuset_pass_total, gr_cpuset_interval_ms);
++
++	return 0;
++}
++late_initcall(gr_cpuset_init);
+diff --git a/drivers/grayravens/gr_ioprio.c b/drivers/grayravens/gr_ioprio.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..feae2d8cc4dd47367f5c809b5d1201ee8a0fc064
+--- /dev/null
++++ b/drivers/grayravens/gr_ioprio.c
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens foreground I/O priority boost.
++ *
++ * Level loads on this class of device stall on storage, not on frequency.
++ * Both schedulers in this tree honour ioprio: BFQ maps it to its own class
++ * and mq-deadline maps it to DD_RT_PRIO, so raising the game's priority
++ * moves its reads ahead of background work without touching the block
++ * layer.  Userspace names the pid, the whole thread group is raised, and
++ * release puts the group back on the nice-derived best-effort level.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <linux/ioprio.h>
++#include <linux/kobject.h>
++#include <linux/mutex.h>
++#include <linux/pid.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task.h>
++#include <linux/slab.h>
++#include <linux/sysfs.h>
++
++#include "grayravens.h"
++
++static DEFINE_MUTEX(gr_ioprio_lock);
++static struct task_struct *gr_ioprio_task;
++static unsigned int gr_ioprio_class = IOPRIO_CLASS_RT;
++static unsigned int gr_ioprio_level = 6;
++static struct kobject *gr_ioprio_kobj;
++
++static int gr_ioprio_value(void)
++{
++	return IOPRIO_PRIO_VALUE(READ_ONCE(gr_ioprio_class),
++				 READ_ONCE(gr_ioprio_level));
++}
++
++/* Reset one thread to what its nice value would have produced. */
++static void gr_ioprio_reset_one(struct task_struct *task)
++{
++	set_task_ioprio(task, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE,
++						task_nice_ioprio(task)));
++}
++
++#define GR_IOPRIO_MAX_THREADS 256
++
++/*
++ * set_task_ioprio() can allocate an io_context, so the tasks have to be
++ * collected under RCU and touched afterwards.  The array is heap allocated:
++ * 256 pointers do not fit in a kernel stack frame next to everything else.
++ */
++static void gr_ioprio_apply(struct task_struct *task, bool boost)
++{
++	struct task_struct **threads;
++	struct task_struct *thread;
++	int n = 0, i;
++
++	threads = kmalloc_array(GR_IOPRIO_MAX_THREADS, sizeof(*threads),
++				GFP_KERNEL);
++	if (!threads)
++		return;
++
++	rcu_read_lock();
++	for_each_thread(task, thread) {
++		if (n >= GR_IOPRIO_MAX_THREADS) {			    pr_warn_once("ioprio: thread group over %d, tail skipped\n",
++				     GR_IOPRIO_MAX_THREADS);
++			break;
++		}
++		get_task_struct(thread);
++		threads[n++] = thread;
++	}
++	rcu_read_unlock();
++
++	for (i = 0; i < n; i++) {
++		if (boost)
++			set_task_ioprio(threads[i], gr_ioprio_value());
++		else
++			gr_ioprio_reset_one(threads[i]);
++		put_task_struct(threads[i]);
++	}
++
++	kfree(threads);
++}
++
++static ssize_t boost_store(struct kobject *kobj, struct kobj_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct task_struct *task, *old;
++	int pid;
++
++	if (kstrtoint(buf, 0, &pid) || pid <= 0)
++		return -EINVAL;
++
++	task = find_get_task_by_vpid(pid);
++	if (!task)
++		return -ESRCH;
++
++	mutex_lock(&gr_ioprio_lock);
++	old = gr_ioprio_task;
++	gr_ioprio_task = task;
++	mutex_unlock(&gr_ioprio_lock);
++
++	if (old) {
++		gr_ioprio_apply(old, false);
++		put_task_struct(old);
++	}
++
++	gr_ioprio_apply(task, true);
++
++	return count;
++}
++
++static ssize_t release_store(struct kobject *kobj, struct kobj_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct task_struct *task;
++
++	mutex_lock(&gr_ioprio_lock);
++	task = gr_ioprio_task;
++	gr_ioprio_task = NULL;
++	mutex_unlock(&gr_ioprio_lock);
++
++	if (!task)
++		return count;
++
++	gr_ioprio_apply(task, false);
++	put_task_struct(task);
++
++	return count;
++}
++
++static ssize_t active_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	int pid = 0;
++
++	mutex_lock(&gr_ioprio_lock);
++	if (gr_ioprio_task)
++		pid = gr_ioprio_task->pid;
++	mutex_unlock(&gr_ioprio_lock);
++
++	return sysfs_emit(buf, "%d\n", pid);
++}
++
++static ssize_t class_show(struct kobject *kobj, struct kobj_attribute *attr,
++			  char *buf)
++{
++	return sysfs_emit(buf, "%u\n", gr_ioprio_class);
++}
++
++static ssize_t class_store(struct kobject *kobj, struct kobj_attribute *attr,
++			   const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value))
++		return -EINVAL;
++	if (value != IOPRIO_CLASS_RT && value != IOPRIO_CLASS_BE)
++		return -EINVAL;
++
++	gr_ioprio_class = value;
++
++	return count;
++}
++
++static ssize_t level_show(struct kobject *kobj, struct kobj_attribute *attr,
++			  char *buf)
++{
++	return sysfs_emit(buf, "%u\n", gr_ioprio_level);
++}
++
++static ssize_t level_store(struct kobject *kobj, struct kobj_attribute *attr,
++			   const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value >= IOPRIO_BE_NR)
++		return -EINVAL;
++
++	gr_ioprio_level = value;
++
++	return count;
++}
++
++static struct kobj_attribute boost_attr =
++	__ATTR(boost, 0200, NULL, boost_store);
++static struct kobj_attribute release_attr =
++	__ATTR(release, 0200, NULL, release_store);
++static struct kobj_attribute active_attr =
++	__ATTR_RO(active);
++static struct kobj_attribute class_attr =
++	__ATTR(class, 0644, class_show, class_store);
++static struct kobj_attribute level_attr =
++	__ATTR(level, 0644, level_show, level_store);
++
++static struct attribute *gr_ioprio_attrs[] = {
++	&boost_attr.attr,
++	&release_attr.attr,
++	&active_attr.attr,
++	&class_attr.attr,
++	&level_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_ioprio_attr_group = {
++	.attrs = gr_ioprio_attrs,
++};
++
++static int __init gr_ioprio_init(void)
++{
++	if (!gr_kobj)
++		return -ENODEV;
++
++	gr_ioprio_kobj = kobject_create_and_add("ioprio", gr_kobj);
++	if (!gr_ioprio_kobj)
++		return -ENOMEM;
++
++	return sysfs_create_group(gr_ioprio_kobj, &gr_ioprio_attr_group);
++}
++late_initcall(gr_ioprio_init);
+diff --git a/drivers/grayravens/gr_perf.c b/drivers/grayravens/gr_perf.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..83b8f39ac9c8090daa5fbf0d741d19708c914c12
+--- /dev/null
++++ b/drivers/grayravens/gr_perf.c
+@@ -0,0 +1,420 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens performance helpers.
++ *
++ * Small, self-contained helpers that steer frequency and task placement
++ * through the standard freq_qos request API.  There is deliberately no private
++ * cpufreq governor and no hook in the scheduler or the thermal core: a boost
++ * only updates a QoS request, and the governor reacts exactly as it would to
++ * any other client.  That keeps cpufreq_schedutil.c, the scheduler sources and
++ * the thermal core byte-identical to the upstream tree.
++ *
++ * Every helper has its own runtime switch under /sys/kernel/grayravens/.
++ *
++ * Inspired by the approach used by SuiKernel; the implementation is ours.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <linux/bitops.h>
++#include <linux/cpufreq.h>
++#include <linux/cpumask.h>
++#include <linux/init.h>
++#include <linux/input.h>
++#include <linux/kernel.h>
++#include <linux/kobject.h>
++#include <linux/mm.h>
++#include <linux/mmzone.h>
++#include <linux/notifier.h>
++#include <linux/pm_qos.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/swap.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#include "grayravens.h"
++
++#define GR_MAX_POLICIES	8
++
++struct gr_policy {
++	struct cpufreq_policy *policy;
++	struct freq_qos_request min_req;
++	struct freq_qos_request max_req;
++};
++
++static struct gr_policy gr_policies[GR_MAX_POLICIES];
++static int gr_policy_count;
++static DEFINE_MUTEX(gr_lock);
++
++static bool gr_boot_boost = true;
++static bool gr_touch_boost = true;
++static unsigned int gr_boost_pct = CONFIG_GRAYRAVENS_BOOST_PCT;
++
++static struct delayed_work gr_boost_off_work;
++
++struct kobject *gr_kobj;
++
++/* ------------------------------------------------------------------ */
++/* freq_qos plumbing                                                   */
++
++static void gr_register_policy(struct cpufreq_policy *policy)
++{
++	struct gr_policy *gp;
++	int i;
++
++	for (i = 0; i < gr_policy_count; i++)
++		if (gr_policies[i].policy == policy)
++			return;
++
++	if (gr_policy_count >= GR_MAX_POLICIES)
++		return;
++
++	gp = &gr_policies[gr_policy_count];
++
++	if (freq_qos_add_request(&policy->constraints, &gp->min_req,
++				 FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE))
++		return;
++
++	if (freq_qos_add_request(&policy->constraints, &gp->max_req,
++				 FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE)) {
++		freq_qos_remove_request(&gp->min_req);
++		return;
++	}
++
++	gp->policy = policy;
++	gr_policy_count++;
++}
++
++static void gr_scan_policies(void)
++{
++	int cpu;
++
++	mutex_lock(&gr_lock);
++	for_each_possible_cpu(cpu) {
++		struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
++
++		if (!policy)
++			continue;
++		gr_register_policy(policy);
++		cpufreq_cpu_put(policy);
++	}
++	mutex_unlock(&gr_lock);
++}
++
++static s32 gr_scaled(struct gr_policy *gp, unsigned int pct)
++{
++	return (s32)((u64)gp->policy->cpuinfo.max_freq * pct / 100);
++}
++
++/*
++ * Raise the floor on every policy to @pct of its maximum.  This is a QoS
++ * request, so it composes with whatever the governor computes instead of
++ * replacing it.
++ */
++static void __maybe_unused gr_boost_apply(unsigned int pct)
++{
++	int i;
++
++	mutex_lock(&gr_lock);
++	for (i = 0; i < gr_policy_count; i++) {
++		struct gr_policy *gp = &gr_policies[i];
++
++		freq_qos_update_request(&gp->min_req, gr_scaled(gp, pct));
++	}
++	mutex_unlock(&gr_lock);
++}
++
++static void gr_boost_release(void)
++{
++	int i;
++
++	mutex_lock(&gr_lock);
++	for (i = 0; i < gr_policy_count; i++)
++		freq_qos_update_request(&gr_policies[i].min_req,
++					FREQ_QOS_MIN_DEFAULT_VALUE);
++	mutex_unlock(&gr_lock);
++}
++
++static void gr_boost_off(struct work_struct *work)
++{
++	gr_boost_release();
++}
++
++static void __maybe_unused gr_boost_for(unsigned int ms)
++{
++	mod_delayed_work(system_wq, &gr_boost_off_work, msecs_to_jiffies(ms));
++}
++
++void gr_set_freq_ceiling(unsigned int pct)
++{
++	int i;
++
++	mutex_lock(&gr_lock);
++	for (i = 0; i < gr_policy_count; i++) {
++		struct gr_policy *gp = &gr_policies[i];
++		s32 value;
++
++		value = pct ? gr_scaled(gp, pct) : FREQ_QOS_MAX_DEFAULT_VALUE;
++		freq_qos_update_request(&gp->max_req, value);
++	}
++	mutex_unlock(&gr_lock);
++}
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_BOOT_BOOST)
++static void gr_boot_boost_work(struct work_struct *work)
++{
++	if (!gr_boot_boost)
++		return;
++
++	gr_boost_apply(100);
++	gr_boost_for(CONFIG_GRAYRAVENS_BOOT_HOLD_MS);
++}
++#endif
++
++/* ------------------------------------------------------------------ */
++/* Touch boost                                                         */
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_TOUCH_BOOST)
++static bool gr_is_touch(unsigned int type, unsigned int code, int value)
++{
++	if (type == EV_ABS)
++		return code == ABS_MT_POSITION_X || code == ABS_MT_POSITION_Y ||
++		       code == ABS_X || code == ABS_Y ||
++		       code == ABS_MT_TRACKING_ID;
++	if (type == EV_KEY && code == BTN_TOUCH && value)
++		return true;
++
++	return false;
++}
++
++/*
++ * input_event() calls the handler with dev->event_lock held and interrupts
++ * disabled, so the QoS update, which takes a mutex and chains blocking
++ * notifiers, has to run from a work item instead.
++ */
++static void gr_touch_boost_work(struct work_struct *work)
++{
++	gr_boost_apply(gr_boost_pct);
++	gr_boost_for(CONFIG_GRAYRAVENS_TOUCH_HOLD_MS);
++}
++
++static DECLARE_WORK(gr_touch_work, gr_touch_boost_work);
++
++static void gr_input_event(struct input_handle *handle, unsigned int type,
++			   unsigned int code, int value)
++{
++	if (!gr_touch_boost || !gr_is_touch(type, code, value))
++		return;
++
++	schedule_work(&gr_touch_work);
++}
++
++static int gr_input_connect(struct input_handler *handler,
++			    struct input_dev *dev,
++			    const struct input_device_id *id)
++{
++	struct input_handle *handle;
++	int error;
++
++	handle = kzalloc(sizeof(*handle), GFP_KERNEL);
++	if (!handle)
++		return -ENOMEM;
++
++	handle->dev = dev;
++	handle->handler = handler;
++
++	error = input_register_handle(handle);
++	if (error) {
++		kfree(handle);
++		return error;
++	}
++
++	return 0;
++}
++
++static void gr_input_disconnect(struct input_handle *handle)
++{
++	input_unregister_handle(handle);
++	kfree(handle);
++}
++
++static const struct input_device_id gr_ids[] = {
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT,
++		.evbit = { BIT_MASK(EV_ABS) },
++	},
++	{ },
++};
++
++static struct input_handler gr_input_handler = {
++	.event		= gr_input_event,
++	.connect	= gr_input_connect,
++	.disconnect	= gr_input_disconnect,
++	.name		= "grayravens-boost",
++	.id_table	= gr_ids,
++};
++#endif /* CONFIG_GRAYRAVENS_TOUCH_BOOST */
++
++/* ------------------------------------------------------------------ */
++/* Reclaim tuning                                                      */
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_RECLAIM_TUNE)
++/*
++ * Return the first CPU of the policy with the highest maximum frequency, i.e.
++ * a prime core on a DynamIQ cluster layout.
++ */
++static int gr_prime_cpu(void)
++{
++	unsigned int best_max = 0;
++	int cpu, best = 0;
++
++	for_each_possible_cpu(cpu) {
++		struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
++
++		if (!policy)
++			continue;
++		if (policy->cpuinfo.max_freq > best_max) {
++			best_max = policy->cpuinfo.max_freq;
++			best = cpumask_first(policy->related_cpus);
++		}
++		cpufreq_cpu_put(policy);
++	}
++
++	return best;
++}
++
++static void gr_tune_reclaim(void)
++{
++	int cpu = gr_prime_cpu();
++	int nid;
++
++	for_each_online_node(nid) {
++		struct task_struct *kswapd = NODE_DATA(nid)->kswapd;
++
++		if (!kswapd)
++			continue;
++		set_cpus_allowed_ptr(kswapd, cpumask_of(cpu));
++	}
++
++	vm_swappiness = 30;
++}
++#endif /* CONFIG_GRAYRAVENS_RECLAIM_TUNE */
++
++/* ------------------------------------------------------------------ */
++/* sysfs                                                               */
++
++static ssize_t boost_pct_show(struct kobject *kobj, struct kobj_attribute *attr,
++			      char *buf)
++{
++	return sprintf(buf, "%u\n", gr_boost_pct);
++}
++
++static ssize_t boost_pct_store(struct kobject *kobj, struct kobj_attribute *attr,
++			       const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value > 100)
++		return -EINVAL;
++
++	gr_boost_pct = value;
++
++	return count;
++}
++
++#define GR_BOOL_ATTR(_name, _var)					\
++static ssize_t _name##_show(struct kobject *kobj,			\
++			    struct kobj_attribute *attr, char *buf)	\
++{									\
++	return sprintf(buf, "%u\n", _var ? 1 : 0);			\
++}									\
++static ssize_t _name##_store(struct kobject *kobj,			\
++			     struct kobj_attribute *attr,		\
++			     const char *buf, size_t count)		\
++{									\
++	bool value;							\
++									\
++	if (kstrtobool(buf, &value))					\
++		return -EINVAL;						\
++	_var = value;							\
++	return count;							\
++}									\
++static struct kobj_attribute _name##_attr =				\
++	__ATTR(_name, 0644, _name##_show, _name##_store)
++
++GR_BOOL_ATTR(boot_boost, gr_boot_boost);
++GR_BOOL_ATTR(touch_boost, gr_touch_boost);
++
++static struct kobj_attribute boost_pct_attr =
++	__ATTR(boost_pct, 0644, boost_pct_show, boost_pct_store);
++
++static struct attribute *gr_attrs[] = {
++	&boost_pct_attr.attr,
++	&boot_boost_attr.attr,
++	&touch_boost_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_attr_group = {
++	.attrs = gr_attrs,
++};
++
++/* ------------------------------------------------------------------ */
++/* init                                                                */
++
++static int gr_policy_notify(struct notifier_block *nb, unsigned long event,
++			    void *data)
++{
++	if (event == CPUFREQ_CREATE_POLICY) {
++		mutex_lock(&gr_lock);
++		gr_register_policy(data);
++		mutex_unlock(&gr_lock);
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block gr_policy_nb = {
++	.notifier_call = gr_policy_notify,
++};
++
++static int __init gr_perf_init(void)
++{
++	INIT_DELAYED_WORK(&gr_boost_off_work, gr_boost_off);
++
++	gr_kobj = kobject_create_and_add("grayravens", kernel_kobj);
++	if (!gr_kobj)
++		return -ENOMEM;
++
++	if (sysfs_create_group(gr_kobj, &gr_attr_group)) {
++		kobject_put(gr_kobj);
++		return -ENOMEM;
++	}
++
++	gr_scan_policies();
++	cpufreq_register_notifier(&gr_policy_nb, CPUFREQ_POLICY_NOTIFIER);
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_BOOT_BOOST)
++	{
++		static struct delayed_work gr_boot_work;
++
++		INIT_DELAYED_WORK(&gr_boot_work, gr_boot_boost_work);
++		schedule_delayed_work(&gr_boot_work,
++				      msecs_to_jiffies(CONFIG_GRAYRAVENS_BOOT_DELAY_MS));
++	}
++#endif
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_TOUCH_BOOST)
++	input_register_handler(&gr_input_handler);
++#endif
++
++#if IS_ENABLED(CONFIG_GRAYRAVENS_RECLAIM_TUNE)
++	gr_tune_reclaim();
++#endif
++
++	pr_info("performance helpers ready (%d policies)\n", gr_policy_count);
++
++	return 0;
++}
++late_initcall(gr_perf_init);
+diff --git a/drivers/grayravens/gr_screen.c b/drivers/grayravens/gr_screen.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..50d7be1fc9b2500584f454166b1599d04cf9d31b
+--- /dev/null
++++ b/drivers/grayravens/gr_screen.c
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens screen-off frequency ceiling.
++ *
++ * While the display is blanked, nothing needs the top operating points: the
++ * compositor is idle and the remaining work is background.  Cap every cpufreq
++ * policy at a fraction of its maximum and lift the cap as soon as the display
++ * comes back.
++ *
++ * The trigger is drm_atomic_connector_commit_dpms(), the connector-level
++ * path every atomic DRM driver goes through when the DPMS property changes.
++ * That is an edge-triggered hook, so unlike polling a backlight or DPMS sysfs
++ * node there is no timer, no device-specific path, and no work at all while
++ * the screen state is steady.
++ *
++ * The ceiling is a freq_qos maximum request: it can only lower what the
++ * governor already chose, never raise it.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <drm/drm_mode_object.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_property.h>
++#include <linux/kernel.h>
++#include <linux/kobject.h>
++#include <linux/kprobes.h>
++#include <linux/ptrace.h>
++#include <linux/spinlock.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#include "grayravens.h"
++
++static bool gr_screen_clamp = true;
++static unsigned int gr_screen_pct = CONFIG_GRAYRAVENS_SCREEN_PCT;
++static bool gr_screen_off;
++
++static DEFINE_SPINLOCK(gr_screen_lock);
++static bool gr_screen_pending;
++static bool gr_screen_have_pending;
++static struct work_struct gr_screen_work;
++static struct kobject *gr_screen_kobj;
++
++static void gr_screen_apply(struct work_struct *work)
++{
++	bool off;
++	unsigned long flags;
++
++	spin_lock_irqsave(&gr_screen_lock, flags);
++	if (!gr_screen_have_pending) {
++		spin_unlock_irqrestore(&gr_screen_lock, flags);
++		return;
++	}
++	off = gr_screen_pending;
++	gr_screen_have_pending = false;
++	spin_unlock_irqrestore(&gr_screen_lock, flags);
++
++	gr_screen_off = off;
++	gr_set_freq_ceiling(off && gr_screen_clamp ? gr_screen_pct : 0);
++}
++
++static void gr_screen_queue(bool off)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&gr_screen_lock, flags);
++	if (!gr_screen_have_pending || gr_screen_pending != off) {
++		gr_screen_pending = off;
++		gr_screen_have_pending = true;
++		schedule_work(&gr_screen_work);
++	}
++	spin_unlock_irqrestore(&gr_screen_lock, flags);
++}
++
++static int gr_screen_probe(struct kprobe *kp, struct pt_regs *regs)
++{
++	int mode;
++
++	if (!READ_ONCE(gr_screen_clamp))
++		return 0;
++
++	mode = (int)regs_get_kernel_argument(regs, 2);
++
++	/* The core folds everything but ON into OFF before it commits. */
++	gr_screen_queue(mode != DRM_MODE_DPMS_ON);
++
++	return 0;
++}
++
++static struct kprobe gr_screen_kp = {
++	.symbol_name	= "drm_atomic_connector_commit_dpms",
++	.pre_handler	= gr_screen_probe,
++};
++
++/*
++ * Modern display stacks blank by committing CRTC ACTIVE = 0 rather than by
++ * setting the legacy connector DPMS property, so watch that too.  The CRTC
++ * property handler is inlined into drm_atomic_set_property(), which is the
++ * symbol that survives; we filter on the object type and property name.
++ */
++static int gr_screen_atomic_probe(struct kprobe *kp, struct pt_regs *regs)
++{
++	struct drm_mode_object *obj;
++	struct drm_property *prop;
++	u64 value;
++
++	if (!READ_ONCE(gr_screen_clamp))
++		return 0;
++
++	obj = (struct drm_mode_object *)regs_get_kernel_argument(regs, 2);
++	prop = (struct drm_property *)regs_get_kernel_argument(regs, 3);
++	value = regs_get_kernel_argument(regs, 4);
++
++	if (!obj || !prop)
++		return 0;
++	if (obj->type != DRM_MODE_OBJECT_CRTC)
++		return 0;
++	if (strcmp(prop->name, "ACTIVE"))
++		return 0;
++
++	gr_screen_queue(!value);
++
++	return 0;
++}
++
++static struct kprobe gr_screen_atomic_kp = {
++	.symbol_name	= "drm_atomic_set_property",
++	.pre_handler	= gr_screen_atomic_probe,
++};
++
++static ssize_t enable_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	return sprintf(buf, "%u\n", gr_screen_clamp ? 1 : 0);
++}
++
++static ssize_t enable_store(struct kobject *kobj, struct kobj_attribute *attr,
++			    const char *buf, size_t count)
++{
++	bool value;
++
++	if (kstrtobool(buf, &value))
++		return -EINVAL;
++
++	gr_screen_clamp = value;
++	gr_set_freq_ceiling(value && gr_screen_off ? gr_screen_pct : 0);
++
++	return count;
++}
++
++static ssize_t cap_pct_show(struct kobject *kobj, struct kobj_attribute *attr,
++			    char *buf)
++{
++	return sprintf(buf, "%u\n", gr_screen_pct);
++}
++
++static ssize_t cap_pct_store(struct kobject *kobj, struct kobj_attribute *attr,
++			     const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value < 5 || value > 100)
++		return -EINVAL;
++
++	gr_screen_pct = value;
++	if (gr_screen_clamp && gr_screen_off)
++		gr_set_freq_ceiling(value);
++
++	return count;
++}
++
++static ssize_t screen_off_show(struct kobject *kobj,
++			       struct kobj_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", gr_screen_off ? 1 : 0);
++}
++
++static struct kobj_attribute enable_attr =
++	__ATTR(enable, 0644, enable_show, enable_store);
++static struct kobj_attribute cap_pct_attr =
++	__ATTR(cap_pct, 0644, cap_pct_show, cap_pct_store);
++static struct kobj_attribute screen_off_attr =
++	__ATTR_RO(screen_off);
++
++static struct attribute *gr_screen_attrs[] = {
++	&enable_attr.attr,
++	&cap_pct_attr.attr,
++	&screen_off_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_screen_attr_group = {
++	.attrs = gr_screen_attrs,
++};
++
++static int __init gr_screen_init(void)
++{
++	int ret;
++
++	if (!gr_kobj)
++		return -ENODEV;
++
++	gr_screen_kobj = kobject_create_and_add("screen", gr_kobj);
++	if (!gr_screen_kobj)
++		return -ENOMEM;
++
++	if (sysfs_create_group(gr_screen_kobj, &gr_screen_attr_group))
++		return -ENOMEM;
++
++	INIT_WORK(&gr_screen_work, gr_screen_apply);
++
++	ret = register_kprobe(&gr_screen_kp);
++	if (ret)
++		pr_warn("screen: cannot probe DRM DPMS: %d\n", ret);
++
++	ret = register_kprobe(&gr_screen_atomic_kp);
++	if (ret)
++		pr_warn("screen: cannot probe DRM atomic property: %d\n", ret);
++
++	return 0;
++}
++late_initcall(gr_screen_init);
+diff --git a/drivers/grayravens/gr_uclamp.c b/drivers/grayravens/gr_uclamp.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdb1bddad2e4c70624bb6e249d2dfb59ba841c7d
+--- /dev/null
++++ b/drivers/grayravens/gr_uclamp.c
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GrayRavens foreground uclamp floor.
++ *
++ * Hikari's only actuator with a measurable effect was a uclamp_min boost on
++ * the waking task.  The same floor can be requested through the sched_setattr
++ * path from process context instead, so nothing runs on a wake-up, a tick or
++ * a task switch.  Userspace names the task, the kernel lifts it and drops the
++ * request when the hold window expires.
++ */
++
++#define pr_fmt(fmt) "grayravens: " fmt
++
++#include <linux/kobject.h>
++#include <linux/mutex.h>
++#include <linux/pid.h>
++#include <linux/sched.h>
++#include <linux/sched/task.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++#include <uapi/linux/sched/types.h>
++
++#include "grayravens.h"
++
++static DEFINE_MUTEX(gr_uclamp_lock);
++static struct task_struct *gr_uclamp_task;
++static unsigned int gr_uclamp_pct = 80;
++static unsigned int gr_uclamp_hold_ms = 2000;
++static struct delayed_work gr_uclamp_release_work;
++static struct kobject *gr_uclamp_kobj;
++
++/* Requests go through __sched_setscheduler, never by writing task fields. */
++static void gr_uclamp_set(struct task_struct *task, unsigned int pct)
++{
++	struct sched_attr attr = {
++		.sched_flags = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS |
++			       SCHED_FLAG_UTIL_CLAMP_MIN,
++		.sched_util_min = pct * SCHED_CAPACITY_SCALE / 100,
++	};
++
++	if (sched_setattr_nocheck(task, &attr))
++		pr_warn("uclamp: cannot set %u%% on %s (%d)\n",
++			pct, task->comm, task->pid);
++}
++
++static void gr_uclamp_release(struct work_struct *work)
++{
++	struct task_struct *task;
++
++	mutex_lock(&gr_uclamp_lock);
++	task = gr_uclamp_task;
++	gr_uclamp_task = NULL;
++	mutex_unlock(&gr_uclamp_lock);
++
++	if (!task)
++		return;
++
++	gr_uclamp_set(task, 0);
++	put_task_struct(task);
++}
++
++static ssize_t boost_store(struct kobject *kobj, struct kobj_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct task_struct *task, *old;
++	int pid;
++
++	if (kstrtoint(buf, 0, &pid) || pid <= 0)
++		return -EINVAL;
++
++	task = find_get_task_by_vpid(pid);
++	if (!task)
++		return -ESRCH;
++
++	mutex_lock(&gr_uclamp_lock);
++	old = gr_uclamp_task;
++	gr_uclamp_task = task;
++	mutex_unlock(&gr_uclamp_lock);
++
++	if (old) {
++		gr_uclamp_set(old, 0);
++		put_task_struct(old);
++	}
++
++	gr_uclamp_set(task, READ_ONCE(gr_uclamp_pct));
++	mod_delayed_work(system_wq, &gr_uclamp_release_work,
++			 msecs_to_jiffies(READ_ONCE(gr_uclamp_hold_ms)));
++
++	return count;
++}
++
++static ssize_t release_store(struct kobject *kobj, struct kobj_attribute *attr,
++			     const char *buf, size_t count)
++{
++	cancel_delayed_work_sync(&gr_uclamp_release_work);
++	gr_uclamp_release(NULL);
++
++	return count;
++}
++
++static ssize_t pct_show(struct kobject *kobj, struct kobj_attribute *attr,
++			char *buf)
++{
++	return sprintf(buf, "%u\n", gr_uclamp_pct);
++}
++
++static ssize_t pct_store(struct kobject *kobj, struct kobj_attribute *attr,
++			 const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value) || value < 1 || value > 100)
++		return -EINVAL;
++
++	gr_uclamp_pct = value;
++
++	return count;
++}
++
++static ssize_t hold_ms_show(struct kobject *kobj, struct kobj_attribute *attr,
++			    char *buf)
++{
++	return sprintf(buf, "%u\n", gr_uclamp_hold_ms);
++}
++
++static ssize_t hold_ms_store(struct kobject *kobj, struct kobj_attribute *attr,
++			     const char *buf, size_t count)
++{
++	unsigned int value;
++
++	if (kstrtouint(buf, 0, &value))
++		return -EINVAL;
++
++	gr_uclamp_hold_ms = value;
++
++	return count;
++}
++
++static ssize_t active_show(struct kobject *kobj, struct kobj_attribute *attr,
++			   char *buf)
++{
++	int pid = 0;
++
++	mutex_lock(&gr_uclamp_lock);
++	if (gr_uclamp_task)
++		pid = gr_uclamp_task->pid;
++	mutex_unlock(&gr_uclamp_lock);
++
++	return sprintf(buf, "%d\n", pid);
++}
++
++static struct kobj_attribute boost_attr =
++	__ATTR(boost, 0200, NULL, boost_store);
++static struct kobj_attribute release_attr =
++	__ATTR(release, 0200, NULL, release_store);
++static struct kobj_attribute pct_attr =
++	__ATTR(pct, 0644, pct_show, pct_store);
++static struct kobj_attribute hold_ms_attr =
++	__ATTR(hold_ms, 0644, hold_ms_show, hold_ms_store);
++static struct kobj_attribute active_attr =
++	__ATTR(active, 0444, active_show, NULL);
++
++static struct attribute *gr_uclamp_attrs[] = {
++	&boost_attr.attr,
++	&release_attr.attr,
++	&pct_attr.attr,
++	&hold_ms_attr.attr,
++	&active_attr.attr,
++	NULL,
++};
++
++static struct attribute_group gr_uclamp_attr_group = {
++	.attrs = gr_uclamp_attrs,
++};
++
++static int __init gr_uclamp_init(void)
++{
++	int ret;
++
++	INIT_DELAYED_WORK(&gr_uclamp_release_work, gr_uclamp_release);
++
++	if (!gr_kobj)
++		return -ENODEV;
++
++	gr_uclamp_kobj = kobject_create_and_add("uclamp", gr_kobj);
++	if (!gr_uclamp_kobj)
++		return -ENOMEM;
++
++	ret = sysfs_create_group(gr_uclamp_kobj, &gr_uclamp_attr_group);
++	if (ret)
++		return ret;
++
++	return 0;
++}
++late_initcall(gr_uclamp_init);
+\ No newline at end of file
+diff --git a/drivers/grayravens/grayravens.h b/drivers/grayravens/grayravens.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..74c40387b794833ba5726e16a6cfcdb50c713860
+--- /dev/null
++++ b/drivers/grayravens/grayravens.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _GRAYRAVENS_H
++#define _GRAYRAVENS_H
++
++#include <linux/kobject.h>
++
++/* Root of /sys/kernel/grayravens, created by gr_perf.c. */
++extern struct kobject *gr_kobj;
++
++/*
++ * Cap every policy at @pct of its maximum frequency, or release the cap
++ * when @pct is 0.  Implemented as a freq_qos maximum request, so it can
++ * only ever lower the ceiling and never overrides the governor's own
++ * decision below it.
++ */
++void gr_set_freq_ceiling(unsigned int pct);
++
++#endif /* _GRAYRAVENS_H */
