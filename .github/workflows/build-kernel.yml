@@ -40,8 +40,11 @@ env:
   ACK_COMMIT: d5c0b800f887a6b039cdd63a165cfc1806b872fa
   ACK_VERSION: '5.10.276'
   EXPECTED_MODULE_LAYOUT: '0x7c24b32d'
-  KSUN_COMMIT: 980cce072b9f62406de0779b30b9632e8e0fcd25
-  SUSFS_COMMIT: b171b24ba026cd9e66f7f99b7ea4852d1bf9c916
+  # r24 recovery isolation: standard KernelSU-Next dev (no SuSFS addon).
+  # b810f4c6 is the merge-base generation that dev-susfs 980cce was
+  # derived from, so it is the contemporaneous standard tree (version 33760).
+  KSUN_COMMIT: b810f4c6e78bbde8fba7a5f5d2d9c609634092ab
+  SUSFS_VERSION: disabled
 
 jobs:
   build:
@@ -205,8 +208,18 @@ jobs:
           cp -r abi "$KSRC/"
 
           shopt -s nullglob
-          patch_list=(patches/*.patch)
-          [[ ${#patch_list[@]} -ge 1 ]] || { echo "FAIL: no patches found"; exit 1; }
+          patch_list=()
+          for p in patches/*.patch; do
+            case "$p" in
+              *0008-susfs-v2.4.0-5.10.276.patch)
+                echo "SKIP (r24 isolation): $p"
+                continue
+                ;;
+            esac
+            patch_list+=("$p")
+          done
+          [[ ${#patch_list[@]} -eq 7 ]] || {
+            echo "FAIL: expected 7 non-SuSFS patches, got ${#patch_list[@]}"; exit 1; }
           for p in "${patch_list[@]}"; do
             echo "applying $p"
             patch -p1 --fuzz=2 --forward -d "$KSRC" < "$p" || {
@@ -222,15 +235,15 @@ jobs:
 
           grep -n -A4 '^config STACKPROTECTOR_PER_TASK' "$KSRC/arch/arm64/Kconfig"
 
-      - name: Integrate KernelSU-Next dev-susfs
+      - name: Integrate KernelSU-Next standard dev (SuSFS disabled)
         working-directory: ${{ env.KSRC }}
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/KernelSU-Next"
-          git clone --branch dev-susfs \
+          git clone --branch dev \
             https://github.com/pershoot/KernelSU-Next.git \
             "$RUNNER_TEMP/KernelSU-Next"
-          git -C "$RUNNER_TEMP/KernelSU-Next" checkout -B dev-susfs "$KSUN_COMMIT"
+          git -C "$RUNNER_TEMP/KernelSU-Next" checkout -B dev "$KSUN_COMMIT"
           test "$(git -C "$RUNNER_TEMP/KernelSU-Next" rev-parse HEAD)" = "$KSUN_COMMIT"
           git -C "$RUNNER_TEMP/KernelSU-Next" log -1 --oneline
 
@@ -252,29 +265,6 @@ jobs:
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
             sed -i '0,/^endmenu$/s//source "drivers\/kernelsu\/Kconfig"\nendmenu/' drivers/Kconfig
           grep -n 'kernelsu' drivers/Makefile drivers/Kconfig | tail -5
-
-      - name: Integrate SuSFS v2.4.0
-        working-directory: ${{ env.KSRC }}
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/susfs4ksu"
-          git clone --no-checkout \
-            https://gitlab.com/simonpunk/susfs4ksu.git \
-            "$RUNNER_TEMP/susfs4ksu"
-          git -C "$RUNNER_TEMP/susfs4ksu" checkout --detach "$SUSFS_COMMIT"
-          test "$(git -C "$RUNNER_TEMP/susfs4ksu" rev-parse HEAD)" = "$SUSFS_COMMIT"
-          git -C "$RUNNER_TEMP/susfs4ksu" log -1 --oneline
-
-          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/fs/"* fs/
-          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/include/linux/"* include/linux/
-          test -s include/linux/susfs_def.h
-          test -s include/linux/susfs.h
-          test -s fs/susfs.c
-
-          susfs_version="$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' include/linux/susfs.h)"
-          echo "SuSFS version: $susfs_version"
-          test "$susfs_version" = "v2.4.0"
-          echo "SUSFS_VERSION=$susfs_version" >> "$GITHUB_ENV"
 
       - name: Verify patch cleanliness and kABI slots
         working-directory: ${{ env.KSRC }}
@@ -445,19 +435,7 @@ jobs:
             'CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y'
             'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y'
             'CONFIG_KSU=y'
-            'CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED=y'
             'CONFIG_KPROBES=y'
-            'CONFIG_KSU_SUSFS=y'
-            'CONFIG_KSU_SUSFS_SUS_PATH=y'
-            'CONFIG_KSU_SUSFS_SUS_MOUNT=y'
-            'CONFIG_KSU_SUSFS_SUS_KSTAT=y'
-            'CONFIG_KSU_SUSFS_SPOOF_UNAME=y'
-            'CONFIG_KSU_SUSFS_ENABLE_LOG=y'
-            'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y'
-            'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y'
-            'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y'
-            'CONFIG_KSU_SUSFS_SUS_MAP=y'
-            'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y'
             'CONFIG_NTSYNC=y'
             'CONFIG_GRAYRAVENS_PERF=y'
             'CONFIG_GRAYRAVENS_BOOT_BOOST=y'
@@ -568,6 +546,7 @@ jobs:
             CONFIG_TRANSPARENT_HUGEPAGE_LEGACY_SYSFS \
             CONFIG_MODULE_SIG \
             CONFIG_TRIM_UNUSED_KSYMS \
+            CONFIG_KSU_SUSFS \
             CONFIG_CFS_BANDWIDTH \
             CONFIG_CGROUP_PIDS \
             CONFIG_CGROUP_DEVICE \
@@ -770,6 +749,7 @@ jobs:
             exit 1
           fi
 
+          # f970482 shipped Image.gz, and so does every Satetsu build.
           gzip -9 -n -c "$KSRC/out/arch/arm64/boot/Image" > Image.gz
           cp Image.gz "$GITHUB_WORKSPACE/Image.gz"
           test ! -e Image
