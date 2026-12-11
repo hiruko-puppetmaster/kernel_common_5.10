@@ -23,7 +23,7 @@
 #                          each resizes a struct that task_struct reaches.
 #                          abi/abi_gate.py has the final say.
 #
-# The source is the pristine AOSP ACK android12-5.10-lts 5.10.274 tarball at
+# The source is the pristine AOSP ACK android12-5.10-lts 5.10.276 tarball at
 # ACK_COMMIT. This repository is only the control plane: workflow, fragment,
 # patches/, abi/ and the tune script. The old Zenithed kernel tree checked in
 # here is NOT built.
@@ -56,10 +56,10 @@ permissions:
 env:
   # v2 is the published baseline; v3 adds the container/namespace features.
   VARIANT: ${{ github.event.inputs.variant || 'v2' }}
-  # Pinned ACK commit: "Merge 5.10.274 into android12-5.10-lts".
+  # Pinned ACK commit: "Merge 5.10.276 into android12-5.10-lts".
   ACK_REPO: https://android.googlesource.com/kernel/common
-  ACK_COMMIT: c5acf8d66b6c3d1957c3bbf410370e06a68a6f40
-  ACK_VERSION: '5.10.274'
+  ACK_COMMIT: d5c0b800f887a6b039cdd63a165cfc1806b872fa
+  ACK_VERSION: '5.10.276'
   EXPECTED_MODULE_LAYOUT: '0x7c24b32d'
 
   # Pinned KernelSU-Next dev-susfs head with the SuSFS v2.4.0 Kconfig.

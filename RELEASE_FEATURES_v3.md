@@ -6,7 +6,7 @@ Everything below is compiled into `Image` as `=y`; there are no new loadable mod
 
 | Item | Value |
 |---|---|
-| Source | AOSP ACK `android12-5.10-lts`, `5.10.274` (`c5acf8d66b6c3d1957c3bbf410370e06a68a6f40`) |
+| Source | AOSP ACK `android12-5.10-lts`, `5.10.276` (`d5c0b800f887a6b039cdd63a165cfc1806b872fa`) |
 | Arch | arm64 (aarch64), `Image` only |
 | Compiler | AOSP clang `r416183b` — clang 12.0.5, LLD 12.0.5 |
 | KCFLAGS | `-mcpu=cortex-a55 -mtune=cortex-a76` |

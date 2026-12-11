@@ -10,7 +10,7 @@
 # Why pristine ACK: the device's own kernel ABI (android/abi_gki_aarch64.xml
 # in the ACK tree) matches the 186 vendor modules' CRCs on 1397/1397
 # overlapping symbols, and a plain gki_defconfig build of that tree reproduces
-# them exactly. The KMI is frozen, so 5.10.274 exports the same CRCs the
+# them exactly. The KMI is frozen, so 5.10.276 exports the same CRCs the
 # vendor 5.10.226 kernel did.
 #
 # Per run this produces:
@@ -32,12 +32,12 @@ permissions:
   contents: write
 
 env:
-  # Pinned ACK commit: "Merge 5.10.274 into android12-5.10-lts".
+  # Pinned ACK commit: "Merge 5.10.276 into android12-5.10-lts".
   # The tarball URL accepts a commit id, so the build cannot drift when the
   # branch moves.
   ACK_REPO: https://android.googlesource.com/kernel/common
-  ACK_COMMIT: c5acf8d66b6c3d1957c3bbf410370e06a68a6f40
-  ACK_VERSION: '5.10.274'
+  ACK_COMMIT: d5c0b800f887a6b039cdd63a165cfc1806b872fa
+  ACK_VERSION: '5.10.276'
   EXPECTED_MODULE_LAYOUT: '0x7c24b32d'
 
 jobs:
