@@ -251,9 +251,20 @@ jobs:
 
           patch_file="/home/runner/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
           test -f "$patch_file"
+          # ACK 5.10.276 backports upstream fe7a45108120 ("fs/stat.c: avoid
+          # harmless garbage value problem in vfs_statx_path()"), which adds
+          # the vfs_getattr() error exit. The pinned SuSFS patch predates it
+          # and its fs/stat.c hunk fails. Use the rebased copy: same patch,
+          # only that hunk rewritten, error exit kept.
+          rebased="$GITHUB_WORKSPACE/patches/susfs/50_add_susfs_in_gki-android12-5.10-5.10.276.patch"
+          test -f "$rebased"
+          cp "$rebased" "$patch_file"
+          sha256sum "$patch_file"
           cp /home/runner/susfs4ksu/kernel_patches/fs/* "$KSRC/fs/"
           cp /home/runner/susfs4ksu/kernel_patches/include/linux/* "$KSRC/include/linux/"
           patch -p1 --forward --batch --fuzz=3 -d "$KSRC" < "$patch_file"
+          rej="$(find "$KSRC" -name '*.rej' -print -quit)"
+          [ -z "$rej" ] || { echo "FAIL: rejected hunk: $rej"; exit 1; }
 
           test -f "$KSRC/fs/susfs.c"
           test -f "$KSRC/include/linux/susfs.h"
@@ -261,7 +272,11 @@ jobs:
           grep -Fq 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' "$KSRC/fs/Makefile"
           grep -q 'susfs_statfs_by_dentry' "$KSRC/fs/statfs.c"
           grep -q 'susfs_spoof_cmdline_or_bootconfig' "$KSRC/fs/proc/bootconfig.c"
-          echo "SuSFS ${SUSFS_COMMIT}: integrated"
+          # The rebased hunk must land: SUS_KSTAT bypass present, and the
+          # upstream vfs_getattr() error exit still ahead of the mnt_id write.
+          grep -q 'STATX_SUS_KSTAT' "$KSRC/fs/stat.c"
+          grep -q 'goto out_path;' "$KSRC/fs/stat.c"
+          echo "SuSFS ${SUSFS_COMMIT}: integrated (fs/stat.c rebased for ${ACK_VERSION})"
 
       - name: Configure
         working-directory: ${{ env.KSRC }}

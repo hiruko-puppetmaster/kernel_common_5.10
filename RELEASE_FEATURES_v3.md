@@ -18,6 +18,12 @@ Everything below is compiled into `Image` as `=y`; there are no new loadable mod
 | Module signing | off (`CONFIG_MODULE_SIG` unset) |
 | Debug info | off (`CONFIG_DEBUG_INFO` unset), `CONFIG_WERROR` off |
 
+SuSFS comes from `susfs4ksu` `6205b1e5c24710b3b07505a2e6984dbba7dcf6a6`
+(v2.4.0). Its `fs/stat.c` hunk is carried as
+`patches/susfs/50_add_susfs_in_gki-android12-5.10-5.10.276.patch`, rebased
+for the 5.10.276 backport of upstream `fe7a45108120`
+(`vfs_statx_path()` error exit); every other hunk is unchanged.
+
 ### Containers and namespaces (new in v3)
 
 Enabled, all verified ABI-neutral against `android/abi_gki_aarch64.xml`:
