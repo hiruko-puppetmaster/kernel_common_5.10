@@ -197,6 +197,12 @@ jobs:
               exit 1
             fi
           done
+          # GrayRavens is opt-in; this performance build must not inherit the
+          # suite through the Kconfig default after patches/0006 is applied.
+          grep -qx '# CONFIG_GRAYRAVENS_PERF is not set' out/.config || {
+            echo "FAIL: CONFIG_GRAYRAVENS_PERF must stay off"
+            exit 1
+          }
           echo "config assertions: OK"
 
       - name: Upload failing config

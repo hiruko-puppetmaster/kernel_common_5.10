@@ -57,6 +57,34 @@ Runtime caveat that the kernel cannot fix from the boot image: `--cpus` and `--p
 - PELT halflife **16 ms** compiled in as the default; `pelt=` on the kernel command line still selects 8 or 32 ms
 - `struct sched_avg` untouched, so no KMI drift
 
+### GrayRavens gaming helpers (v3.10, ML / Genshin)
+
+Four in-tree helpers from `patches/0006-grayravens-gaming.patch`, built as
+`=y` but inert until a root script writes them. They are bounded actuators on
+top of the vendor FPSGO/GED/pnpmgr/thermal stack, not a replacement for it.
+
+| Helper | Sysfs | What it does |
+|---|---|---|
+| GPU floor | `/sys/kernel/grayravens/gpu/` | Raises the GPU devfreq `min_freq` to `pct`% of `max_freq` for `hold_ms`, then restores it |
+| Thread-group uclamp | `/sys/kernel/grayravens/uclamp/` | Applies `uclamp_min=pct`% to every thread of a PID for `hold_ms` |
+| I/O priority | `/sys/kernel/grayravens/ioprio/` | Raises the whole thread group's ioprio; the script uses BE 0 |
+| cpuidle governor | `/sys/kernel/grayravens/idle_gov/` | Optional TEO switch with timed restore; the script leaves it alone |
+
+The driver defaults are GPU 70%/30 s, uclamp 80%/2 s and ioprio RT 6. The
+supplied `scripts/satetsu_shigure_v3_gaming.sh` uses lower per-game values
+and BE 0 for I/O; see `GAMING_V3.md`.
+
+Deliberately **off**: `CPUSET` (would overwrite the vendor `foreground-l`
+layout), `RECLAIM_TUNE` (swappiness 30 vs the ROM's 100), `TASK_PIN` (fights
+FPSGO/GED affinity), `THERMAL_CAP` (double-caps with the thermal HAL),
+`READAHEAD` (level loads only), `BOOT_BOOST`/`TOUCH_BOOST` (sugov_ext already
+ramps), `AUDIO_RT` (vendor audio HAL owns RT) and `SCREEN_CLAMP` (vendor
+display/thermal policy owns screen-off).
+
+KMI: the helpers export no symbols and add no struct member. ACK's
+`android/abi_gki_aarch64.xml` is byte-identical between 5.10.274 and 5.10.276
+(SHA-256 `42c79d0f…`), and `module_layout` stays `0x7c24b32d`.
+
 ### KernelSU-Next + SuSFS
 
 - KernelSU-Next `038d337d07a856891758ad72b246374d89dccccd` (`KSU_VERSION=33746`, tag `v3.4.2`)

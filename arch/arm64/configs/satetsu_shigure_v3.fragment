@@ -1,6 +1,6 @@
 # ---------------------------------------------------------------------------
 # satetsu_shigure_v3.fragment - Infinix Hot 50 4G (X6882 / MT6789)
-# Base: pristine AOSP ACK android12-5.10-lts 5.10.274, pinned by the workflow.
+# Base: pristine AOSP ACK android12-5.10-lts 5.10.276, pinned by the workflow.
 #
 # v3 = v2 + the container/namespace features Droidspaces v7.2.0 reports
 # missing that can be enabled without moving a single genksyms CRC. v2
@@ -85,6 +85,35 @@ CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
 # The 16 ms PELT halflife is compiled in by patches/0002; the "pelt=" early
 # parameter still allows 8 or 32 ms for debugging.
+
+# --- GrayRavens gaming helpers (v3.10) -------------------------------------
+# Four bounded userspace-driven actuators on top of the vendor FPSGO/GED/
+# pnpmgr/thermal stack.  They create /sys/kernel/grayravens/ at boot but do
+# nothing until a root script writes a PID or a percentage.  No symbol is
+# exported and no KMI-reachable struct is touched.
+CONFIG_GRAYRAVENS_PERF=y
+CONFIG_GRAYRAVENS_GPU_FLOOR=y
+CONFIG_GRAYRAVENS_UCLAMP=y
+CONFIG_GRAYRAVENS_IOPRIO=y
+CONFIG_GRAYRAVENS_IDLE_GOV=y
+# The rest of the suite overlaps the vendor stack and must stay off:
+#   CPUSET        rewrites the vendor foreground-l/background-l layout
+#   RECLAIM_TUNE  sets swappiness 30 while the ROM deliberately uses 100
+#   TASK_PIN      fights FPSGO/GED affinity
+#   THERMAL_CAP   double-caps with the vendor thermal HAL
+#   READAHEAD     level-load only; not steady-state FPS
+#   BOOT/TOUCH    sugov_ext already ramps; no need to stack floors
+#   AUDIO_RT      vendor audio HAL owns RT priorities
+#   SCREEN_CLAMP  vendor display/thermal policy owns screen-off
+# CONFIG_GRAYRAVENS_BOOT_BOOST is not set
+# CONFIG_GRAYRAVENS_TOUCH_BOOST is not set
+# CONFIG_GRAYRAVENS_RECLAIM_TUNE is not set
+# CONFIG_GRAYRAVENS_AUDIO_RT is not set
+# CONFIG_GRAYRAVENS_SCREEN_CLAMP is not set
+# CONFIG_GRAYRAVENS_CPUSET is not set
+# CONFIG_GRAYRAVENS_READAHEAD is not set
+# CONFIG_GRAYRAVENS_TASK_PIN is not set
+# CONFIG_GRAYRAVENS_THERMAL_CAP is not set
 
 # --- Namespaces and containers (v3) ----------------------------------------
 CONFIG_NAMESPACES=y

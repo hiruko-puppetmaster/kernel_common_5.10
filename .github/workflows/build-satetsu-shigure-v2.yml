@@ -8,6 +8,8 @@
 #   - 16 ms PELT halflife (runtime "pelt=" still selects 8/32 ms)
 #   - /proc/cmdline bootloader-state filter (green / locked / enforcing)
 #   - USB gadget + host stack, F2FS/EROFS/SquashFS, zram writeback
+#   - v3.10: GrayRavens GPU-floor / uclamp / ioprio / idle helpers, armed
+#     per game from userspace (Mobile Legends, Genshin)
 #
 # Dispatch inputs:
 #   variant=v2 (default) - the published baseline, byte-for-byte the same
@@ -21,6 +23,8 @@
 #                          members inside the Android KABI padding.
 #                          CFS_BANDWIDTH and CGROUP_PIDS stay excluded:
 #                          each resizes a struct that task_struct reaches.
+#                          v3 also enables the four GrayRavens gaming
+#                          helpers; v2 keeps the whole suite off.
 #                          abi/abi_gate.py has the final say.
 #
 # The source is the pristine AOSP ACK android12-5.10-lts 5.10.276 tarball at
@@ -45,7 +49,7 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "Config variant to build (v2 = published baseline, v3 = container/namespace)"
+        description: "Config variant to build (v2 = published baseline, v3 = container/namespace + gaming helpers)"
         type: choice
         options: [v2, v3]
         default: v2
@@ -199,6 +203,12 @@ jobs:
           # KABI padding, not merely apply.
           grep -q 'ANDROID_KABI_USE(6, struct sysv_sem sysvsem)' "$KSRC/include/linux/sched.h"
           grep -q 'ANDROID_KABI_USE(1, unsigned long mq_bytes)' "$KSRC/include/linux/sched/user.h"
+          # patches/0006 must land the driver and both Kbuild hooks.
+          test -f "$KSRC/drivers/grayravens/gr_gpu_floor.c"
+          test -f "$KSRC/drivers/grayravens/gr_common.c"
+          grep -Fq 'source "drivers/grayravens/Kconfig"' "$KSRC/drivers/Kconfig"
+          grep -Fq 'obj-$(CONFIG_GRAYRAVENS_PERF)' "$KSRC/drivers/Makefile"
+          grep -q 'boost_group' "$KSRC/drivers/grayravens/gr_uclamp.c"
           echo "control patches: OK"
 
       - name: Integrate KernelSU-Next
@@ -422,6 +432,27 @@ jobs:
             check 'CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y'
             # struct net_device has a netprio_map *priomap member behind this.
             check 'CONFIG_CGROUP_NET_PRIO=y'
+            # GrayRavens gaming helpers: four bounded actuators only.  The
+            # rest of the suite overlaps the vendor FPSGO/GED/pnpmgr/thermal
+            # stack and must stay off.
+            check 'CONFIG_GRAYRAVENS_PERF=y'
+            check 'CONFIG_GRAYRAVENS_GPU_FLOOR=y'
+            check 'CONFIG_GRAYRAVENS_UCLAMP=y'
+            check 'CONFIG_GRAYRAVENS_IOPRIO=y'
+            check 'CONFIG_GRAYRAVENS_IDLE_GOV=y'
+            for off in CONFIG_GRAYRAVENS_BOOT_BOOST \
+                       CONFIG_GRAYRAVENS_TOUCH_BOOST \
+                       CONFIG_GRAYRAVENS_RECLAIM_TUNE \
+                       CONFIG_GRAYRAVENS_AUDIO_RT \
+                       CONFIG_GRAYRAVENS_SCREEN_CLAMP \
+                       CONFIG_GRAYRAVENS_CPUSET \
+                       CONFIG_GRAYRAVENS_READAHEAD \
+                       CONFIG_GRAYRAVENS_TASK_PIN \
+                       CONFIG_GRAYRAVENS_THERMAL_CAP; do
+              grep -qx "# ${off} is not set" out/.config || {
+                echo "FAIL: ${off} must stay off (vendor stack owns it)"
+                exit 1; }
+            done
             # ABI invariants for this variant.
             for off in CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS; do
               grep -qx "# ${off} is not set" out/.config || {
@@ -443,6 +474,11 @@ jobs:
                     CONFIG_DEBUG_INFO \
                     CONFIG_DEFAULT_CUBIC"
           if [ "$VARIANT" = v2 ]; then
+            # The GrayRavens menu defaults to n; v2 must not pick up the
+            # suite through olddefconfig after patches/0006 is applied.
+            grep -qx '# CONFIG_GRAYRAVENS_PERF is not set' out/.config || {
+              echo "FAIL: CONFIG_GRAYRAVENS_PERF must stay off in v2"
+              exit 1; }
             bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_USER_NS CONFIG_CGROUP_PIDS CONFIG_POSIX_MQUEUE CONFIG_SYSVIPC"
           else
             bad_list="$bad_list CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS"
@@ -543,6 +579,11 @@ jobs:
 
           cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_v2_tune.sh" ak3/
           chmod +x ak3/satetsu_shigure_v2_tune.sh
+          if [ "$VARIANT" = v3 ]; then
+            cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_v3_gaming.sh" ak3/
+            cp "$GITHUB_WORKSPACE/GAMING_V3.md" ak3/
+            chmod +x ak3/satetsu_shigure_v3_gaming.sh
+          fi
           rm -rf ak3/.git ak3/.github ak3/README.md
           ( cd ak3 && zip -r9 "../${zip}" . -x '*.git*' )
           sha256sum "$zip" > "${zip}.sha256"
@@ -566,6 +607,8 @@ jobs:
             ${{ env.KSRC }}/out/include/generated/compile.h
             ${{ env.KSRC }}/build.log
             ${{ github.workspace }}/scripts/satetsu_shigure_v2_tune.sh
+            ${{ github.workspace }}/scripts/satetsu_shigure_v3_gaming.sh
+            ${{ github.workspace }}/GAMING_V3.md
 
       - name: Publish release
         env:
@@ -590,7 +633,12 @@ jobs:
             echo "sha256sum -c ${ZIP}.sha256"
             echo '```'
             echo
-            echo "The optional tune script is inside the zip as \`satetsu_shigure_v2_tune.sh\`. It never writes charging or thermal nodes."
+            echo "The optional tune script is inside the zip as \`satetsu_shigure_v2_tune.sh\`."
+            if [ "$VARIANT" = v3 ]; then
+              echo "The per-game arming script is \`satetsu_shigure_v3_gaming.sh\` (ML / Genshin); see \`GAMING_V3.md\` in the zip. Neither script writes charging or thermal nodes."
+            else
+              echo "The tune script never writes charging or thermal nodes."
+            fi
             echo
             cat "$GITHUB_WORKSPACE/RELEASE_FEATURES_${VARIANT}.md"
           } > release-notes.md
